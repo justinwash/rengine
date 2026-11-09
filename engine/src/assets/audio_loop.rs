@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_LOOP_START_FRACTION: f64 = 0.5;
 
 /// How long the seam blend is.
-const SEAM_SECS: f64 = 0.010;
+pub(crate) const SEAM_SECS: f64 = 0.010;
 
 /// Below this (of i16 full scale) counts as silence when trimming a track's
 /// end. About -60 dB.

@@ -13,6 +13,7 @@ use winit::window::{CursorGrabMode, WindowBuilder};
 
 use crate::assets::{
     AssetBundle, AssetError, AssetPack, AssetPipeline, AudioBus, AudioClip, AudioSystem, Color,
+    LoopId,
     MeshAsset, SpriteSheet, TextureAsset,
 };
 use crate::canvas;
@@ -1144,6 +1145,30 @@ impl Engine {
         volume: f32,
     ) -> Result<(), AssetError> {
         self.audio.play_on_bus(bus, clip, volume)
+    }
+
+    /// Loop `clip` on `bus` until stopped, fading in over `fade_in` seconds.
+    /// For beds: engines, crowds, rain. See `AudioSystem::play_loop_on_bus`.
+    pub fn play_loop_on_bus(
+        &self,
+        bus: AudioBus,
+        clip: &AudioClip,
+        volume: f32,
+        fade_in: f32,
+    ) -> Result<LoopId, AssetError> {
+        self.audio.play_loop_on_bus(bus, clip, volume, fade_in)
+    }
+
+    pub fn set_loop_volume(&self, id: LoopId, volume: f32, duration: f32, easing: Easing) {
+        self.audio.set_loop_volume(id, volume, duration, easing);
+    }
+
+    pub fn stop_loop(&self, id: LoopId, fade_out: f32, easing: Easing) {
+        self.audio.stop_loop(id, fade_out, easing);
+    }
+
+    pub fn loop_playing(&self, id: LoopId) -> bool {
+        self.audio.loop_playing(id)
     }
 
     pub fn play_music(&self, clip: &AudioClip) -> Result<(), AssetError> {
@@ -2781,6 +2806,30 @@ impl Engine3D {
         volume: f32,
     ) -> Result<(), AssetError> {
         self.audio.play_on_bus(bus, clip, volume)
+    }
+
+    /// Loop `clip` on `bus` until stopped, fading in over `fade_in` seconds.
+    /// For beds: engines, crowds, rain. See `AudioSystem::play_loop_on_bus`.
+    pub fn play_loop_on_bus(
+        &self,
+        bus: AudioBus,
+        clip: &AudioClip,
+        volume: f32,
+        fade_in: f32,
+    ) -> Result<LoopId, AssetError> {
+        self.audio.play_loop_on_bus(bus, clip, volume, fade_in)
+    }
+
+    pub fn set_loop_volume(&self, id: LoopId, volume: f32, duration: f32, easing: Easing) {
+        self.audio.set_loop_volume(id, volume, duration, easing);
+    }
+
+    pub fn stop_loop(&self, id: LoopId, fade_out: f32, easing: Easing) {
+        self.audio.stop_loop(id, fade_out, easing);
+    }
+
+    pub fn loop_playing(&self, id: LoopId) -> bool {
+        self.audio.loop_playing(id)
     }
 
     pub fn play_music(&self, clip: &AudioClip) -> Result<(), AssetError> {

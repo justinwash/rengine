@@ -52,7 +52,7 @@ pub use assets::loop_finder;
 pub use assets::pixelart;
 pub use assets::{
     Animation, AnimationState, AnimationStateMachine, AnimationTransition, AssetBundle, AssetError,
-    AssetManifest, AssetPack, AssetSummary, AudioBus, AudioClip, AudioId, FontAsset, MeshAsset,
+    AssetManifest, AssetPack, AssetSummary, AudioBus, AudioClip, AudioId, LoopId, FontAsset, MeshAsset,
     SpriteSheet, SpriteSheetAssetDef, TextureAsset,
 };
 

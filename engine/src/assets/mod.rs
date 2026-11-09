@@ -7,7 +7,7 @@ pub mod pixelart;
 pub mod spritesheet;
 
 pub(crate) use audio::AudioSystem;
-pub use audio::{AudioBus, AudioClip, AudioId};
+pub use audio::{AudioBus, AudioClip, AudioId, LoopId};
 pub use color::Color;
 pub(crate) use pipeline::AssetPipeline;
 pub use pipeline::{

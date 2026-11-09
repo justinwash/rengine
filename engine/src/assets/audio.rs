@@ -67,6 +67,35 @@ impl AudioData {
         };
         LoopPlan::resolve(settings, embedded.as_ref(), length)
     }
+
+    /// A bed's loop: as `loop_plan`, but with no loop start set it loops the
+    /// whole file instead of music's second half. It starts one seam in, so
+    /// the jump back still blends into the file's opening.
+    fn bed_plan(&self) -> LoopPlan {
+        let embedded = self
+            .embedded_loop
+            .get_or_init(|| audio_loop::embedded_loop(&self.bytes));
+        let settings = self.loop_settings.as_ref();
+        let mut plan = LoopPlan::resolve(settings, embedded.as_ref(), Some(0));
+        if settings.and_then(|s| s.loop_start).is_none() && embedded.is_none() {
+            plan.start = audio_loop::LoopStart::Seconds(audio_loop::SEAM_SECS);
+        }
+        plan
+    }
+}
+
+/// A sound playing on a loop until it is stopped: an engine bed, a crowd,
+/// rain. Returned by [`AudioSystem::play_loop_on_bus`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LoopId(u64);
+
+struct ActiveLoop {
+    id: LoopId,
+    active: ActiveSink,
+    /// A volume change in progress.
+    fade: Option<ActiveFade>,
+    /// Stop once `fade` reaches its end (a fade-out).
+    stopping: bool,
 }
 
 struct ActiveSink {
@@ -81,6 +110,8 @@ enum FadeTarget {
     BusVolume(AudioBus),
     BusDuck(AudioBus),
     MasterVolume,
+    /// A loop's own fade, kept on the loop rather than in `fades`.
+    LoopVolume(LoopId),
 }
 
 struct ActiveFade {
@@ -129,6 +160,8 @@ pub(crate) struct AudioSystem {
     music_sink: RefCell<Option<ActiveSink>>,
     outgoing_music: RefCell<Vec<OutgoingMusic>>,
     fades: RefCell<Vec<ActiveFade>>,
+    loops: RefCell<Vec<ActiveLoop>>,
+    next_loop: Cell<u64>,
     silent: bool,
     allow_headless_noop: bool,
 }
@@ -155,6 +188,8 @@ impl AudioSystem {
             music_sink: RefCell::new(None),
             outgoing_music: RefCell::new(Vec::new()),
             fades: RefCell::new(Vec::new()),
+            loops: RefCell::new(Vec::new()),
+            next_loop: Cell::new(0),
             silent: headless,
             allow_headless_noop: headless,
         }
@@ -330,6 +365,109 @@ impl AudioSystem {
         }
     }
 
+    /// Start `clip` looping on `bus`, fading up to `volume` over
+    /// `fade_in` seconds (0 starts at full volume). The whole file loops
+    /// unless it carries loop points (a `.audio.json` beside it, or points
+    /// embedded in the file), with the seam blended so the jump never clicks.
+    pub fn play_loop_on_bus(
+        &self,
+        bus: AudioBus,
+        clip: &AudioClip,
+        volume: f32,
+        fade_in: f32,
+    ) -> Result<LoopId, AssetError> {
+        let id = LoopId(self.next_loop.get());
+        self.next_loop.set(id.0 + 1);
+        if self.handle.is_none() && self.allow_headless_noop {
+            self.decode_clip(clip)?;
+            return Ok(id);
+        }
+        let plan = self
+            .clips
+            .get(clip.id.0)
+            .ok_or_else(|| AssetError::audio_message(&clip.path, "invalid audio clip handle"))?
+            .bed_plan();
+        let sink = self.new_sink(&clip.path)?;
+        let target = volume.max(0.0);
+        let start = if fade_in > 0.0 { 0.0 } else { target };
+        sink.set_volume(self.final_volume(bus, start));
+        sink.append(LoopingSource::new(self.decode_clip(clip)?, plan));
+        sink.play();
+        self.loops.borrow_mut().push(ActiveLoop {
+            id,
+            active: ActiveSink {
+                bus,
+                sink,
+                base_volume: start,
+            },
+            fade: (fade_in > 0.0).then(|| ActiveFade {
+                target: FadeTarget::LoopVolume(id),
+                from: 0.0,
+                to: target,
+                elapsed: 0.0,
+                duration: fade_in,
+                easing: Easing::OutQuad,
+            }),
+            stopping: false,
+        });
+        Ok(id)
+    }
+
+    /// Move a loop's volume to `volume` over `duration` seconds. Nothing
+    /// happens for a loop that is stopping or stopped.
+    pub fn set_loop_volume(&self, id: LoopId, volume: f32, duration: f32, easing: Easing) {
+        let mut loops = self.loops.borrow_mut();
+        let Some(looped) = loops.iter_mut().find(|l| l.id == id && !l.stopping) else {
+            return;
+        };
+        if duration <= 0.0 {
+            looped.fade = None;
+            looped.active.base_volume = volume.max(0.0);
+            let final_vol = self.final_volume(looped.active.bus, looped.active.base_volume);
+            looped.active.sink.set_volume(final_vol);
+        } else {
+            looped.fade = Some(ActiveFade {
+                target: FadeTarget::LoopVolume(id),
+                from: looped.active.base_volume,
+                to: volume.max(0.0),
+                elapsed: 0.0,
+                duration,
+                easing,
+            });
+        }
+    }
+
+    /// Fade a loop out over `fade_out` seconds, then stop it (0 stops it at
+    /// once).
+    pub fn stop_loop(&self, id: LoopId, fade_out: f32, easing: Easing) {
+        let mut loops = self.loops.borrow_mut();
+        if fade_out <= 0.0 {
+            loops.retain(|l| {
+                if l.id == id {
+                    l.active.sink.stop();
+                }
+                l.id != id
+            });
+            return;
+        }
+        if let Some(looped) = loops.iter_mut().find(|l| l.id == id) {
+            looped.fade = Some(ActiveFade {
+                target: FadeTarget::LoopVolume(id),
+                from: looped.active.base_volume,
+                to: 0.0,
+                elapsed: 0.0,
+                duration: fade_out,
+                easing,
+            });
+            looped.stopping = true;
+        }
+    }
+
+    /// Whether a loop is still playing (fading out counts).
+    pub fn loop_playing(&self, id: LoopId) -> bool {
+        self.loops.borrow().iter().any(|l| l.id == id)
+    }
+
     pub fn stop_bus(&self, bus: AudioBus) {
         // Music also stops one-shot samples played on the Music bus.
         if bus == AudioBus::Music {
@@ -343,6 +481,13 @@ impl AudioSystem {
             }
         }
         sinks.retain(|active| active.bus != bus && !active.sink.empty());
+        drop(sinks);
+        self.loops.borrow_mut().retain(|l| {
+            if l.active.bus == bus {
+                l.active.sink.stop();
+            }
+            l.active.bus != bus
+        });
     }
 
     pub fn set_master_volume(&self, volume: f32) {
@@ -525,6 +670,8 @@ impl AudioSystem {
                         .set(if self.silent { 0.0 } else { value });
                     needs_volume_refresh = true;
                 }
+                // Loop fades live on the loop itself, never in `fades`.
+                FadeTarget::LoopVolume(_) => {}
             }
         }
         fades.retain(|f| !f.is_finished());
@@ -546,6 +693,27 @@ impl AudioSystem {
             !done
         });
         drop(outgoing);
+
+        let mut loops = self.loops.borrow_mut();
+        for looped in loops.iter_mut() {
+            if let Some(fade) = looped.fade.as_mut() {
+                fade.elapsed += dt;
+                looped.active.base_volume = fade.value();
+                let final_vol = self.final_volume(looped.active.bus, looped.active.base_volume);
+                looped.active.sink.set_volume(final_vol);
+                if fade.is_finished() {
+                    looped.fade = None;
+                }
+            }
+        }
+        loops.retain(|looped| {
+            let done = looped.stopping && looped.fade.is_none();
+            if done {
+                looped.active.sink.stop();
+            }
+            !done
+        });
+        drop(loops);
 
         if needs_volume_refresh {
             self.refresh_sink_volumes();
@@ -630,6 +798,9 @@ impl AudioSystem {
         }
         for active in self.active_sinks.borrow().iter() {
             apply(active);
+        }
+        for looped in self.loops.borrow().iter() {
+            apply(&looped.active);
         }
     }
 
