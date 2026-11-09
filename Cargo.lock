@@ -2968,6 +2968,7 @@ dependencies = [
  "rodio",
  "serde",
  "serde_json",
+ "symphonia",
  "tobj",
  "wgpu",
  "winit",

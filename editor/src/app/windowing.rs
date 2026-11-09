@@ -555,6 +555,7 @@ impl RengineNativeEditor {
                 BottomTab::Validation => self.validation_issues.len(),
                 BottomTab::SceneJson => self.scene_json_preview_line_count(),
                 BottomTab::Anims => self.anims_tab_line_count(),
+                BottomTab::Audio => 1,
             }
         } else {
             0
@@ -645,6 +646,9 @@ impl RengineNativeEditor {
             return;
         }
         if self.handle_anims_content_click(mouse, layout) {
+            return;
+        }
+        if self.handle_audio_content_click(engine, mouse, layout) {
             return;
         }
         if self.handle_project_tree_click(mouse, layout) {
@@ -1532,6 +1536,7 @@ impl RengineNativeEditor {
             BottomTab::Validation,
             BottomTab::SceneJson,
             BottomTab::Anims,
+            BottomTab::Audio,
         ];
         let preferred_widths = tabs.map(|tab| button_preferred_width(tab.label()));
         let widths = distribute_button_widths(

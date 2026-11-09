@@ -70,7 +70,7 @@ That means the editor must eventually cover:
 ### Asset Inspection and Import
 
 - Texture preview with dimensions, alpha, filtering, and packing metadata.
-- Audio preview with waveform, duration, bus target, and looping metadata.
+- Audio preview with waveform, duration, bus target, and looping metadata. *(Waveform, playback and loop points done: the Audio tab. Bus target not yet.)*
 - Sprite sheet preview with grid slicing, named regions, and animation preview.
 - Mesh preview for OBJ and glTF assets.
 - Font preview and fallback chain inspection.

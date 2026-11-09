@@ -47,6 +47,8 @@ pub use world::{
     Solid2D, TileDef, TileMap, TriggerSystem, TriggerZone, TriggerZoneId,
 };
 
+pub use assets::audio_loop;
+pub use assets::loop_finder;
 pub use assets::pixelart;
 pub use assets::{
     Animation, AnimationState, AnimationStateMachine, AnimationTransition, AssetBundle, AssetError,

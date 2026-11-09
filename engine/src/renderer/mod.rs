@@ -119,6 +119,25 @@ impl Frame {
             .nth(nth)
     }
 
+    /// Every named node that resolved a rect this frame, in draw order, with
+    /// its rect (`[x, y, w, h]`, screen pixels, y down). Repeated names stay
+    /// repeated, in the order `find_node_rect`'s `nth` counts them.
+    pub fn node_rects(&self) -> Vec<(String, [f32; 4])> {
+        self.canvases
+            .iter()
+            .filter_map(|canvas| canvas.audit())
+            .flat_map(|audit| audit.records.iter())
+            .filter_map(|record| match record {
+                crate::canvas::AuditRecord::Node {
+                    name,
+                    rect: Some(rect),
+                    ..
+                } => Some((name.clone(), *rect)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Every node name that resolved a rect this frame, deduplicated, in draw
     /// order. For error messages that need to say what *was* on screen.
     pub fn visible_node_names(&self) -> Vec<String> {

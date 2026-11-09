@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Cursor;
@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
+use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink};
 
+use crate::assets::audio_loop::{self, EmbeddedLoop, LoopPlan, LoopSettings, LoopingSource};
 use crate::assets::AssetError;
 use crate::math::tween::Easing;
 
@@ -30,6 +31,42 @@ pub struct AudioClip {
 
 struct AudioData {
     bytes: Arc<[u8]>,
+    /// The `<clip>.audio.json` beside the file, read at load and on change.
+    loop_settings: Option<LoopSettings>,
+    settings_modified: Option<SystemTime>,
+    /// Read from the bytes the first time the clip plays as music.
+    embedded_loop: OnceCell<Option<EmbeddedLoop>>,
+    length_frames: OnceCell<Option<u64>>,
+}
+
+impl AudioData {
+    fn new(path: &Path, bytes: Arc<[u8]>) -> Self {
+        Self {
+            bytes,
+            loop_settings: audio_loop::read_settings(path),
+            settings_modified: file_modified_time(&audio_loop::settings_path(path)).ok(),
+            embedded_loop: OnceCell::new(),
+            length_frames: OnceCell::new(),
+        }
+    }
+
+    fn loop_plan(&self) -> LoopPlan {
+        let embedded = self
+            .embedded_loop
+            .get_or_init(|| audio_loop::embedded_loop(&self.bytes));
+        let settings = self.loop_settings.as_ref();
+        // The length only matters for the default start; skip the probe when
+        // the start is set.
+        let needs_length = settings.and_then(|s| s.loop_start).is_none() && embedded.is_none();
+        let length = if needs_length {
+            *self
+                .length_frames
+                .get_or_init(|| audio_loop::length_frames(&self.bytes))
+        } else {
+            None
+        };
+        LoopPlan::resolve(settings, embedded.as_ref(), length)
+    }
 }
 
 struct ActiveSink {
@@ -41,8 +78,8 @@ struct ActiveSink {
 #[derive(Clone, Copy, PartialEq)]
 enum FadeTarget {
     MusicVolume,
-    CrossfadeOut,
     BusVolume(AudioBus),
+    BusDuck(AudioBus),
     MasterVolume,
 }
 
@@ -53,7 +90,14 @@ struct ActiveFade {
     elapsed: f32,
     duration: f32,
     easing: Easing,
-    stop_on_finish: bool,
+}
+
+/// A music track on its way out: fading to silence, then stopped. There can
+/// be several at once, so a crossfade that starts while another is still
+/// running fades the older track out instead of cutting it dead.
+struct OutgoingMusic {
+    active: ActiveSink,
+    fade: ActiveFade,
 }
 
 impl ActiveFade {
@@ -79,9 +123,11 @@ pub(crate) struct AudioSystem {
     timestamps: HashMap<PathBuf, SystemTime>,
     master_volume: Cell<f32>,
     bus_volumes: RefCell<HashMap<AudioBus, f32>>,
+    /// Per-bus duck level, multiplied on top of the bus volume. Missing = 1.0.
+    bus_ducks: RefCell<HashMap<AudioBus, f32>>,
     active_sinks: RefCell<Vec<ActiveSink>>,
     music_sink: RefCell<Option<ActiveSink>>,
-    crossfade_sink: RefCell<Option<ActiveSink>>,
+    outgoing_music: RefCell<Vec<OutgoingMusic>>,
     fades: RefCell<Vec<ActiveFade>>,
     silent: bool,
     allow_headless_noop: bool,
@@ -89,40 +135,28 @@ pub(crate) struct AudioSystem {
 
 impl AudioSystem {
     pub fn new(headless: bool) -> Self {
-        match OutputStream::try_default() {
-            Ok((stream, handle)) => Self {
-                _stream: Some(stream),
-                handle: Some(handle),
-                clips: Vec::new(),
-                cache: HashMap::new(),
-                timestamps: HashMap::new(),
-                master_volume: Cell::new(if headless { 0.0 } else { 1.0 }),
-                bus_volumes: RefCell::new(default_bus_volumes()),
-                active_sinks: RefCell::new(Vec::new()),
-                music_sink: RefCell::new(None),
-                crossfade_sink: RefCell::new(None),
-                fades: RefCell::new(Vec::new()),
-                silent: headless,
-                allow_headless_noop: headless,
-            },
+        let (stream, handle) = match OutputStream::try_default() {
+            Ok((stream, handle)) => (Some(stream), Some(handle)),
             Err(error) => {
                 log::warn!("Audio output unavailable: {error}");
-                Self {
-                    _stream: None,
-                    handle: None,
-                    clips: Vec::new(),
-                    cache: HashMap::new(),
-                    timestamps: HashMap::new(),
-                    master_volume: Cell::new(if headless { 0.0 } else { 1.0 }),
-                    bus_volumes: RefCell::new(default_bus_volumes()),
-                    active_sinks: RefCell::new(Vec::new()),
-                    music_sink: RefCell::new(None),
-                    crossfade_sink: RefCell::new(None),
-                    fades: RefCell::new(Vec::new()),
-                    silent: headless,
-                    allow_headless_noop: headless,
-                }
+                (None, None)
             }
+        };
+        Self {
+            _stream: stream,
+            handle,
+            clips: Vec::new(),
+            cache: HashMap::new(),
+            timestamps: HashMap::new(),
+            master_volume: Cell::new(if headless { 0.0 } else { 1.0 }),
+            bus_volumes: RefCell::new(default_bus_volumes()),
+            bus_ducks: RefCell::new(HashMap::new()),
+            active_sinks: RefCell::new(Vec::new()),
+            music_sink: RefCell::new(None),
+            outgoing_music: RefCell::new(Vec::new()),
+            fades: RefCell::new(Vec::new()),
+            silent: headless,
+            allow_headless_noop: headless,
         }
     }
 
@@ -135,7 +169,7 @@ impl AudioSystem {
             id: AudioId(self.clips.len()),
             path: path.clone(),
         };
-        self.clips.push(AudioData { bytes });
+        self.clips.push(AudioData::new(&path, bytes));
         self.cache.insert(path.clone(), clip.clone());
         if let Ok(modified) = file_modified_time(&path) {
             self.timestamps.insert(path, modified);
@@ -188,6 +222,32 @@ impl AudioSystem {
         Ok(())
     }
 
+    /// Play decoded samples once, for tools that build their own audio (the
+    /// editor's loop audition).
+    pub fn play_samples_on_bus(
+        &self,
+        bus: AudioBus,
+        channels: u16,
+        sample_rate: u32,
+        samples: Vec<i16>,
+        volume: f32,
+    ) -> Result<(), AssetError> {
+        self.cleanup_sinks();
+        let path = Path::new("<samples>");
+        if self.handle.is_none() && self.allow_headless_noop {
+            return Ok(());
+        }
+        let sink = self.new_sink(path)?;
+        sink.set_volume(self.final_volume(bus, volume));
+        sink.append(rodio::buffer::SamplesBuffer::new(channels.max(1), sample_rate.max(1), samples));
+        self.active_sinks.borrow_mut().push(ActiveSink {
+            bus,
+            sink,
+            base_volume: volume.max(0.0),
+        });
+        Ok(())
+    }
+
     pub fn play_music(&self, clip: &AudioClip) -> Result<(), AssetError> {
         self.play_music_with_volume(clip, 1.0)
     }
@@ -202,8 +262,7 @@ impl AudioSystem {
 
         let sink = self.new_sink(&clip.path)?;
         sink.set_volume(self.final_volume(AudioBus::Music, volume));
-        let source = self.decode_clip(clip)?;
-        sink.append(source.repeat_infinite());
+        sink.append(self.looping_source(clip)?);
         sink.play();
         *self.music_sink.borrow_mut() = Some(ActiveSink {
             bus: AudioBus::Music,
@@ -213,20 +272,52 @@ impl AudioSystem {
         Ok(())
     }
 
+    /// Stop all music at once: the current track and any still fading out.
     pub fn stop_music(&self) {
+        self.stop_current_music();
+        for outgoing in self.outgoing_music.borrow_mut().drain(..) {
+            outgoing.active.sink.stop();
+        }
+    }
+
+    /// Stop the current track only. Tracks already fading out finish fading.
+    fn stop_current_music(&self) {
         self.cancel_fades_for(FadeTarget::MusicVolume);
-        self.cancel_fades_for(FadeTarget::CrossfadeOut);
         if let Some(active) = self.music_sink.borrow_mut().take() {
             active.sink.stop();
         }
-        if let Some(active) = self.crossfade_sink.borrow_mut().take() {
+    }
+
+    /// Move the current track to the fading-out list. A silent one just stops.
+    fn retire_current_music(&self, duration: f32, easing: Easing) {
+        self.cancel_fades_for(FadeTarget::MusicVolume);
+        let Some(active) = self.music_sink.borrow_mut().take() else {
+            return;
+        };
+        if active.base_volume <= 0.0 {
             active.sink.stop();
+            return;
         }
+        let from = active.base_volume;
+        self.outgoing_music.borrow_mut().push(OutgoingMusic {
+            active,
+            fade: ActiveFade {
+                target: FadeTarget::MusicVolume,
+                from,
+                to: 0.0,
+                elapsed: 0.0,
+                duration: duration.max(0.001),
+                easing,
+            },
+        });
     }
 
     pub fn pause_music(&self) {
         if let Some(active) = self.music_sink.borrow().as_ref() {
             active.sink.pause();
+        }
+        for outgoing in self.outgoing_music.borrow().iter() {
+            outgoing.active.sink.pause();
         }
     }
 
@@ -234,12 +325,15 @@ impl AudioSystem {
         if let Some(active) = self.music_sink.borrow().as_ref() {
             active.sink.play();
         }
+        for outgoing in self.outgoing_music.borrow().iter() {
+            outgoing.active.sink.play();
+        }
     }
 
     pub fn stop_bus(&self, bus: AudioBus) {
+        // Music also stops one-shot samples played on the Music bus.
         if bus == AudioBus::Music {
             self.stop_music();
-            return;
         }
 
         let mut sinks = self.active_sinks.borrow_mut();
@@ -270,6 +364,28 @@ impl AudioSystem {
         *self.bus_volumes.borrow().get(&bus).unwrap_or(&1.0)
     }
 
+    pub fn bus_duck(&self, bus: AudioBus) -> f32 {
+        *self.bus_ducks.borrow().get(&bus).unwrap_or(&1.0)
+    }
+
+    /// Fade a bus's duck level to `level`. 1.0 is not ducked.
+    pub fn duck_bus(&self, bus: AudioBus, level: f32, duration: f32, easing: Easing) {
+        self.cancel_fades_for(FadeTarget::BusDuck(bus));
+        self.fades.borrow_mut().push(ActiveFade {
+            target: FadeTarget::BusDuck(bus),
+            from: self.bus_duck(bus),
+            to: level.max(0.0),
+            elapsed: 0.0,
+            duration: duration.max(0.001),
+            easing,
+        });
+    }
+
+    /// Bus volume times its duck: everything on the bus is scaled by this.
+    fn bus_gain(&self, bus: AudioBus) -> f32 {
+        self.bus_volume(bus) * self.bus_duck(bus)
+    }
+
     pub fn fade_in_music(
         &self,
         clip: &AudioClip,
@@ -286,9 +402,19 @@ impl AudioSystem {
         duration: f32,
         easing: Easing,
     ) -> Result<(), AssetError> {
-        self.stop_music();
-        self.cancel_fades_for(FadeTarget::MusicVolume);
+        // Cut the current track, but let tracks already fading out finish.
+        self.stop_current_music();
+        self.start_music_from_silence(clip, volume, duration, easing)
+    }
 
+    /// Start `clip` looping at zero and fade it up to `volume`.
+    fn start_music_from_silence(
+        &self,
+        clip: &AudioClip,
+        volume: f32,
+        duration: f32,
+        easing: Easing,
+    ) -> Result<(), AssetError> {
         if self.handle.is_none() && self.allow_headless_noop {
             self.decode_clip(clip)?;
             return Ok(());
@@ -296,8 +422,7 @@ impl AudioSystem {
 
         let sink = self.new_sink(&clip.path)?;
         sink.set_volume(0.0);
-        let source = self.decode_clip(clip)?;
-        sink.append(source.repeat_infinite());
+        sink.append(self.looping_source(clip)?);
         sink.play();
         *self.music_sink.borrow_mut() = Some(ActiveSink {
             bus: AudioBus::Music,
@@ -312,32 +437,12 @@ impl AudioSystem {
             elapsed: 0.0,
             duration: duration.max(0.001),
             easing,
-            stop_on_finish: false,
         });
         Ok(())
     }
 
     pub fn fade_out_music(&self, duration: f32, easing: Easing) {
-        self.cancel_fades_for(FadeTarget::MusicVolume);
-        let current = self
-            .music_sink
-            .borrow()
-            .as_ref()
-            .map(|a| a.base_volume)
-            .unwrap_or(0.0);
-        if current <= 0.0 {
-            self.stop_music();
-            return;
-        }
-        self.fades.borrow_mut().push(ActiveFade {
-            target: FadeTarget::MusicVolume,
-            from: current,
-            to: 0.0,
-            elapsed: 0.0,
-            duration: duration.max(0.001),
-            easing,
-            stop_on_finish: true,
-        });
+        self.retire_current_music(duration, easing);
     }
 
     pub fn crossfade_music(
@@ -356,66 +461,9 @@ impl AudioSystem {
         duration: f32,
         easing: Easing,
     ) -> Result<(), AssetError> {
-        self.cancel_fades_for(FadeTarget::MusicVolume);
-        self.cancel_fades_for(FadeTarget::CrossfadeOut);
-
-        let old_volume = self
-            .music_sink
-            .borrow()
-            .as_ref()
-            .map(|a| a.base_volume)
-            .unwrap_or(0.0);
-
-        {
-            if let Some(prev) = self.crossfade_sink.borrow_mut().take() {
-                prev.sink.stop();
-            }
-            let old = self.music_sink.borrow_mut().take();
-            if old_volume > 0.0 {
-                *self.crossfade_sink.borrow_mut() = old;
-            } else if let Some(silent) = old {
-                silent.sink.stop();
-            }
-        }
-
-        if old_volume > 0.0 {
-            self.fades.borrow_mut().push(ActiveFade {
-                target: FadeTarget::CrossfadeOut,
-                from: old_volume,
-                to: 0.0,
-                elapsed: 0.0,
-                duration: duration.max(0.001),
-                easing,
-                stop_on_finish: true,
-            });
-        }
-
-        if self.handle.is_none() && self.allow_headless_noop {
-            self.decode_clip(clip)?;
-            return Ok(());
-        }
-
-        let sink = self.new_sink(&clip.path)?;
-        sink.set_volume(0.0);
-        let source = self.decode_clip(clip)?;
-        sink.append(source.repeat_infinite());
-        sink.play();
-        *self.music_sink.borrow_mut() = Some(ActiveSink {
-            bus: AudioBus::Music,
-            sink,
-            base_volume: 0.0,
-        });
-
-        self.fades.borrow_mut().push(ActiveFade {
-            target: FadeTarget::MusicVolume,
-            from: 0.0,
-            to: volume.max(0.0),
-            elapsed: 0.0,
-            duration: duration.max(0.001),
-            easing,
-            stop_on_finish: false,
-        });
-        Ok(())
+        // The current track joins any already fading out; none is cut.
+        self.retire_current_music(duration, easing);
+        self.start_music_from_silence(clip, volume, duration, easing)
     }
 
     pub fn fade_bus_volume(&self, bus: AudioBus, target: f32, duration: f32, easing: Easing) {
@@ -428,7 +476,6 @@ impl AudioSystem {
             elapsed: 0.0,
             duration: duration.max(0.001),
             easing,
-            stop_on_finish: false,
         });
     }
 
@@ -442,12 +489,11 @@ impl AudioSystem {
             elapsed: 0.0,
             duration: duration.max(0.001),
             easing,
-            stop_on_finish: false,
         });
     }
 
     pub fn is_fading(&self) -> bool {
-        !self.fades.borrow().is_empty()
+        !self.fades.borrow().is_empty() || !self.outgoing_music.borrow().is_empty()
     }
 
     pub fn update(&self, dt: f32) {
@@ -466,15 +512,12 @@ impl AudioSystem {
                         active.sink.set_volume(final_vol);
                     }
                 }
-                FadeTarget::CrossfadeOut => {
-                    if let Some(active) = self.crossfade_sink.borrow_mut().as_mut() {
-                        active.base_volume = value;
-                        let final_vol = self.final_volume(AudioBus::Music, value);
-                        active.sink.set_volume(final_vol);
-                    }
-                }
                 FadeTarget::BusVolume(bus) => {
                     self.bus_volumes.borrow_mut().insert(bus, value);
+                    needs_volume_refresh = true;
+                }
+                FadeTarget::BusDuck(bus) => {
+                    self.bus_ducks.borrow_mut().insert(bus, value);
                     needs_volume_refresh = true;
                 }
                 FadeTarget::MasterVolume => {
@@ -484,34 +527,25 @@ impl AudioSystem {
                 }
             }
         }
-
-        let mut stop_music = false;
-        let mut stop_crossfade = false;
-
-        fades.retain(|f| {
-            if f.is_finished() {
-                if f.stop_on_finish {
-                    match f.target {
-                        FadeTarget::MusicVolume => stop_music = true,
-                        FadeTarget::CrossfadeOut => stop_crossfade = true,
-                        _ => {}
-                    }
-                }
-                false
-            } else {
-                true
-            }
-        });
+        fades.retain(|f| !f.is_finished());
         drop(fades);
 
-        if stop_music {
-            self.stop_music();
+        // Fading-out tracks run on their own clocks and stop at silence.
+        let mut outgoing = self.outgoing_music.borrow_mut();
+        for track in outgoing.iter_mut() {
+            track.fade.elapsed += dt;
+            track.active.base_volume = track.fade.value();
+            let final_vol = self.final_volume(AudioBus::Music, track.active.base_volume);
+            track.active.sink.set_volume(final_vol);
         }
-        if stop_crossfade {
-            if let Some(active) = self.crossfade_sink.borrow_mut().take() {
-                active.sink.stop();
+        outgoing.retain(|track| {
+            let done = track.fade.is_finished();
+            if done {
+                track.active.sink.stop();
             }
-        }
+            !done
+        });
+        drop(outgoing);
 
         if needs_volume_refresh {
             self.refresh_sink_volumes();
@@ -531,6 +565,15 @@ impl AudioSystem {
         let mut results = Vec::new();
 
         for (path, clip) in watched {
+            // The loop settings file: picked up on the clip's next play.
+            if let Some(slot) = self.clips.get_mut(clip.id.0) {
+                let settings_modified = file_modified_time(&audio_loop::settings_path(&path)).ok();
+                if settings_modified != slot.settings_modified {
+                    slot.settings_modified = settings_modified;
+                    slot.loop_settings = audio_loop::read_settings(&path);
+                    results.push(Ok(audio_loop::settings_path(&path)));
+                }
+            }
             let Ok(modified) = file_modified_time(&path) else {
                 continue;
             };
@@ -547,6 +590,8 @@ impl AudioSystem {
                 Ok(bytes) => {
                     if let Some(slot) = self.clips.get_mut(clip.id.0) {
                         slot.bytes = Arc::from(bytes.into_boxed_slice());
+                        slot.embedded_loop = OnceCell::new();
+                        slot.length_frames = OnceCell::new();
                         self.timestamps.insert(path.clone(), modified);
                         results.push(Ok(path));
                     } else {
@@ -571,22 +616,20 @@ impl AudioSystem {
 
     fn refresh_sink_volumes(&self) {
         self.cleanup_sinks();
-        let master = self.master_volume();
-        let bus_volumes = self.bus_volumes.borrow();
+        let apply = |active: &ActiveSink| {
+            active
+                .sink
+                .set_volume(self.final_volume(active.bus, active.base_volume));
+        };
 
         if let Some(active) = self.music_sink.borrow().as_ref() {
-            let bus = *bus_volumes.get(&AudioBus::Music).unwrap_or(&1.0);
-            active.sink.set_volume(master * bus * active.base_volume);
+            apply(active);
         }
-
-        if let Some(active) = self.crossfade_sink.borrow().as_ref() {
-            let bus = *bus_volumes.get(&AudioBus::Music).unwrap_or(&1.0);
-            active.sink.set_volume(master * bus * active.base_volume);
+        for outgoing in self.outgoing_music.borrow().iter() {
+            apply(&outgoing.active);
         }
-
         for active in self.active_sinks.borrow().iter() {
-            let bus = *bus_volumes.get(&active.bus).unwrap_or(&1.0);
-            active.sink.set_volume(master * bus * active.base_volume);
+            apply(active);
         }
     }
 
@@ -594,7 +637,7 @@ impl AudioSystem {
         if self.silent {
             return 0.0;
         }
-        self.master_volume() * self.bus_volume(bus) * volume.max(0.0)
+        self.master_volume() * self.bus_gain(bus) * volume.max(0.0)
     }
 
     fn new_sink(&self, path: &Path) -> Result<Sink, AssetError> {
@@ -603,6 +646,20 @@ impl AudioSystem {
             .as_ref()
             .ok_or_else(|| AssetError::audio_message(path, "no audio output device available"))?;
         Sink::try_new(handle).map_err(|error| AssetError::audio_message(path, error.to_string()))
+    }
+
+    /// A music clip as a source that plays once, then repeats its loop
+    /// section. See `audio_loop`.
+    fn looping_source(
+        &self,
+        clip: &AudioClip,
+    ) -> Result<LoopingSource<Decoder<Cursor<Vec<u8>>>>, AssetError> {
+        let plan = self
+            .clips
+            .get(clip.id.0)
+            .ok_or_else(|| AssetError::audio_message(&clip.path, "invalid audio clip handle"))?
+            .loop_plan();
+        Ok(LoopingSource::new(self.decode_clip(clip)?, plan))
     }
 
     fn decode_clip(&self, clip: &AudioClip) -> Result<Decoder<Cursor<Vec<u8>>>, AssetError> {

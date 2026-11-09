@@ -123,6 +123,7 @@ const NODE_KIND_OPTIONS: [SceneNodeKind; 11] = [
     SceneNodeKind::Camera2d,
 ];
 
+mod audio;
 mod drawing;
 mod filesystem;
 mod forms;
@@ -131,6 +132,7 @@ mod popup;
 mod state;
 mod windowing;
 
+pub(crate) use audio::*;
 pub(crate) use drawing::*;
 pub(crate) use filesystem::*;
 pub(crate) use forms::*;
@@ -221,6 +223,8 @@ pub struct RengineNativeEditor {
     /// Which manifest `preview_bindings` came from, so a scene opened from a
     /// different project re-resolves its palette exactly once.
     preview_manifest_path: Option<PathBuf>,
+    /// The Audio tab's open track and loop points (`app/audio.rs`).
+    audio_editor: Option<AudioEditorState>,
 }
 
 impl Game for RengineNativeEditor {
@@ -287,6 +291,7 @@ impl Game for RengineNativeEditor {
             anim_playing: false,
             anim_scrub_dragging: false,
             anim_needs_replay: false,
+            audio_editor: None,
         };
 
         editor.refresh_inspector_form();
@@ -318,6 +323,13 @@ impl Game for RengineNativeEditor {
             }
             _ => editor.push_log("Started new empty scene"),
         }
+        // Same idea for the Files panel: select a file at boot (an audio file
+        // opens in the Audio tab), so its screens can be captured too.
+        if let Ok(path) = std::env::var("RENGINE_EDITOR_SELECT") {
+            if !path.trim().is_empty() {
+                editor.selected_project_path = Some(PathBuf::from(path.trim()));
+            }
+        }
         editor
     }
 
@@ -339,6 +351,7 @@ impl Game for RengineNativeEditor {
         self.update_file_browser_ui(engine, &layout);
         self.update_inspector_ui(engine, &layout);
         self.update_animation_transport(engine, &layout);
+        self.update_audio_editor(engine, &layout);
         self.update_scene_autosave(engine.dt());
         self.handle_scene_history_shortcuts(engine);
         self.handle_scene_selection_shortcuts(engine);

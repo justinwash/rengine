@@ -157,11 +157,18 @@ impl InputState {
     /// Immediate-mode UI (`Ui::sync_at_with`) reads press/release within the
     /// same frame, so headless drivers don't need to hold the button across
     /// two frames the way a real click-and-release would.
-    /// ponytail: press-then-release only; add a hold variant if a driver
-    /// needs drag gestures.
+    /// Press and release in one frame. For drags, use
+    /// [`InputState::inject_mouse_button`] with a move in between.
     pub fn inject_mouse_click(&mut self, button: usize) {
         self.handle_mouse_button(button, ElementState::Pressed);
         self.handle_mouse_button(button, ElementState::Released);
+    }
+
+    /// Press (`down = true`) or release a mouse button and leave it there, so
+    /// a script can hold it across frames for a drag.
+    pub fn inject_mouse_button(&mut self, button: usize, down: bool) {
+        let state = if down { ElementState::Pressed } else { ElementState::Released };
+        self.handle_mouse_button(button, state);
     }
 
     /// Inject a synthetic mouse-wheel turn for this frame, in the same units

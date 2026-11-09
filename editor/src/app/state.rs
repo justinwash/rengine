@@ -48,6 +48,7 @@ pub(crate) enum BottomTab {
     Validation,
     SceneJson,
     Anims,
+    Audio,
 }
 
 /// One validation issue surfaced in the Validation bottom tab. `node_id` is the
@@ -111,6 +112,7 @@ impl BottomTab {
             Self::Validation => "Validation",
             Self::SceneJson => "Scene JSON",
             Self::Anims => "Anims",
+            Self::Audio => "Audio",
         }
     }
 }

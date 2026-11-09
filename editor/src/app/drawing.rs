@@ -828,6 +828,7 @@ impl RengineNativeEditor {
                 }
             }
             BottomTab::Anims => self.draw_anims_tab(canvas, content_rect, tooltip_targets),
+            BottomTab::Audio => self.draw_audio_tab(canvas, content_rect, tooltip_targets),
         }
 
         canvas.pop_clip();
@@ -836,6 +837,7 @@ impl RengineNativeEditor {
             BottomTab::Validation => self.validation_issues.len().max(1),
             BottomTab::SceneJson => self.scene_json_preview_line_count(),
             BottomTab::Anims => self.anims_tab_line_count(),
+            BottomTab::Audio => 1,
         };
         draw_scrollbar(canvas, content_rect, line_count, self.bottom_scroll);
     }
@@ -1663,7 +1665,7 @@ fn draw_fitted_text_left(
     }
 }
 
-fn draw_list_text(
+pub(crate) fn draw_list_text(
     x: f32,
     rect: PanelRect,
     canvas: &mut Canvas,
@@ -1768,7 +1770,7 @@ pub(crate) fn animation_apply_time(clip: &rengine::SceneAnimClip, time: f32) -> 
     }
 }
 
-fn draw_button(
+pub(crate) fn draw_button(
     canvas: &mut Canvas,
     rect: PanelRect,
     label: &str,

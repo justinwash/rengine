@@ -634,6 +634,9 @@ pub struct Engine {
     pending_texture_requests: RefCell<Vec<PathBuf>>,
     failed_texture_requests: RefCell<HashMap<PathBuf, f32>>,
     pub(crate) window: Arc<Window>,
+    /// Whether the window has keyboard focus. A game reads it to mute or
+    /// duck its audio while the player is in another window.
+    pub(crate) window_focused: bool,
 }
 
 impl Engine {
@@ -1147,6 +1150,20 @@ impl Engine {
         self.audio.play_music(clip)
     }
 
+    /// Play decoded samples once on `bus`. For tools; see
+    /// [`crate::audio_loop::decode_pcm`].
+    pub fn play_samples_on_bus(
+        &self,
+        bus: AudioBus,
+        channels: u16,
+        sample_rate: u32,
+        samples: Vec<i16>,
+        volume: f32,
+    ) -> Result<(), AssetError> {
+        self.audio
+            .play_samples_on_bus(bus, channels, sample_rate, samples, volume)
+    }
+
     pub fn play_music_with_volume(&self, clip: &AudioClip, volume: f32) -> Result<(), AssetError> {
         self.audio.play_music_with_volume(clip, volume)
     }
@@ -1233,6 +1250,22 @@ impl Engine {
 
     pub fn is_audio_fading(&self) -> bool {
         self.audio.is_fading()
+    }
+
+    /// Fade a bus's duck level to `level` (1.0 = not ducked). The duck sits on
+    /// top of the bus volume, so lowering music under a pop-up never touches
+    /// the volume the player set.
+    pub fn duck_audio_bus(&self, bus: AudioBus, level: f32, duration: f32, easing: Easing) {
+        self.audio.duck_bus(bus, level, duration, easing);
+    }
+
+    pub fn audio_bus_duck(&self, bus: AudioBus) -> f32 {
+        self.audio.bus_duck(bus)
+    }
+
+    /// Whether the window has keyboard focus.
+    pub fn window_focused(&self) -> bool {
+        self.window_focused
     }
 
     pub fn load_scene2d<P: AsRef<Path>>(
@@ -1405,11 +1438,18 @@ enum PlayStep {
     /// Press-and-release a mouse button (0=left, 1=right, 2=middle) at the
     /// cursor's current position.
     Click(usize),
+    /// Press (`press [button]`, true) or release (`release [button]`, false)
+    /// a mouse button and hold that state, for scripted drags.
+    Button(usize, bool),
     /// Inject literal text, e.g. into a focused text field — for characters
     /// `key` has no mapping for (letters, punctuation).
     Text(String),
     /// Screenshot this frame to the given path.
     Shot(PathBuf),
+    /// Write every named node's rect, as the last frame drew it, to a file:
+    /// one `name x y w h` line each (screen pixels, y down). For checking
+    /// that a layout holds still between two states.
+    Rects(PathBuf),
     /// Move the cursor to the centre of a named scene node, as the previous
     /// frame laid it out (`move @name`, or `move @name#2` for the third
     /// node drawn under that name).
@@ -1468,7 +1508,9 @@ impl NodeTarget {
 /// Scripted keyboard/mouse input + screenshots for headless playtesting.
 /// Enabled by pointing `RENGINE_PLAY_SCRIPT` at a text file whose lines are
 /// `wait N`, `key <KeyCode>`, `move <x> <y>`, `click [button]`,
-/// `wheel <dy>`, `text <literal>`, or `shot <path>`. Coordinates are engine space (origin
+/// `press [button]`, `release [button]`,
+/// `wheel <dy>`, `text <literal>`, `shot <path>`, or `rects <path>` (every
+/// named node's rect, for layout checks). Coordinates are engine space (origin
 /// at window centre, +y up — see [`InputState::mouse_position`]), so a click
 /// target for a UI panel is whatever `resolved_rect`/layout math the game
 /// itself would compute for that element.
@@ -1520,6 +1562,7 @@ impl PlayScript {
                 match verb {
                     "wait" => PlayStep::Wait(rest.parse().unwrap_or(1)),
                     "shot" => PlayStep::Shot(PathBuf::from(rest)),
+                    "rects" => PlayStep::Rects(PathBuf::from(rest)),
                     "key" => PlayStep::Key(
                         parse_key_code(rest)
                             .unwrap_or_else(|| panic!("unknown key in play script: {rest}")),
@@ -1560,6 +1603,16 @@ impl PlayScript {
                         };
                         PlayStep::Click(button)
                     }
+                    "press" | "release" => PlayStep::Button(
+                        if rest.is_empty() {
+                            0
+                        } else {
+                            rest.parse().unwrap_or_else(|_| {
+                                panic!("bad {verb} button in play script: {rest}")
+                            })
+                        },
+                        verb == "press",
+                    ),
                     "text" => PlayStep::Text(rest.to_string()),
                     "wheel" => PlayStep::Wheel(
                         rest.parse()
@@ -1615,6 +1668,7 @@ impl PlayScript {
                 }
                 Some(PlayStep::Move(x, y)) => input.inject_mouse_move(x, y),
                 Some(PlayStep::Click(button)) => input.inject_mouse_click(button),
+                Some(PlayStep::Button(button, down)) => input.inject_mouse_button(button, down),
                 Some(PlayStep::Text(text)) => input.inject_text(&text),
                 Some(PlayStep::MoveTo(target)) => {
                     let (x, y) = target.resolve(last_frame);
@@ -1631,6 +1685,17 @@ impl PlayScript {
                     return None;
                 }
                 Some(PlayStep::Shot(path)) => return Some(path),
+                Some(PlayStep::Rects(path)) => {
+                    let text: String = last_frame
+                        .node_rects()
+                        .into_iter()
+                        .map(|(name, [x, y, w, h])| format!("{name} {x:.1} {y:.1} {w:.1} {h:.1}
+"))
+                        .collect();
+                    if let Err(error) = std::fs::write(&path, text) {
+                        log::warn!("play script: could not write {}: {error}", path.display());
+                    }
+                }
                 None if self.wait_for_more() => {}
                 None => {
                     self.finished = true;
@@ -1779,6 +1844,7 @@ pub fn run<G: Game>(config: EngineConfig) -> Result<(), Box<dyn std::error::Erro
         postfx_chain: PostFxChain::new(),
         pending_texture_requests: RefCell::new(Vec::new()),
         failed_texture_requests: RefCell::new(HashMap::new()),
+        window_focused: true,
         window: window.clone(),
     };
     // G8: register in-memory (synthesised/bundled) audio before the first
@@ -1878,6 +1944,8 @@ pub fn run<G: Game>(config: EngineConfig) -> Result<(), Box<dyn std::error::Erro
         match event {
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::CloseRequested => target.exit(),
+
+                WindowEvent::Focused(focused) => engine.window_focused = focused,
 
                 WindowEvent::Resized(new_size) => {
                     (engine.window_width, engine.window_height) = logical_size_from_physical(
@@ -2056,6 +2124,7 @@ where
         postfx_chain: PostFxChain::new(),
         pending_texture_requests: RefCell::new(Vec::new()),
         failed_texture_requests: RefCell::new(HashMap::new()),
+        window_focused: true,
         window: window.clone(),
     };
     // G8: register in-memory (synthesised/bundled) audio before the first
@@ -2120,6 +2189,8 @@ where
         match event {
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::CloseRequested => target.exit(),
+
+                WindowEvent::Focused(focused) => engine.window_focused = focused,
 
                 WindowEvent::Resized(new_size) => {
                     (engine.window_width, engine.window_height) = logical_size_from_physical(

@@ -1,4 +1,6 @@
 pub mod audio;
+pub mod audio_loop;
+pub mod loop_finder;
 pub mod color;
 pub mod pipeline;
 pub mod pixelart;

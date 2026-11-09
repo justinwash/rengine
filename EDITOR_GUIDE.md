@@ -202,6 +202,17 @@ The binary opens a native desktop window for the editor shell.
 
 Refresh now runs in the background, so the browser should stay visually stable while the scan completes.
 
+### Set a Music Track's Loop Points
+
+Select an audio file (wav, ogg, mp3, flac) in the Files panel and the bottom panel switches to the **Audio** tab with its waveform. The shaded span is the section that repeats: a looping track plays from the top once, then repeats from the green marker to the amber one.
+
+- Drag a marker's handle to move it. The mouse wheel zooms around the pointer; `Fit` shows the whole track again.
+- Click the waveform to set where `Play` starts. `Play` runs to the loop end, jumps back, and carries on for 20 s, exactly as a game hears it. `Seam` plays just the 4 s either side of the jump.
+- `Suggest` has the engine look for loops that land on the beat where the music sounds alike (`rengine::loop_finder`). Click a suggestion to try it; the number is how alike the two ends sound (about 0.8 and up usually loops cleanly).
+- `Save` writes `<track>.audio.json` beside the file. The engine reads it the next time the track plays, and a running game picks it up through hot reload.
+
+A track with no settings file uses loop points stored in the file itself (a WAV `smpl` chunk, or OGG `LOOPSTART`/`LOOPLENGTH` comments), and otherwise loops from halfway to the end. See `engine/src/assets/audio_loop.rs`.
+
 ### Save the Scene
 
 - Use `Open Scene`, `Save Scene`, or `Save As` in the top bar.
