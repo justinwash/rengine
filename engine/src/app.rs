@@ -1418,8 +1418,43 @@ impl Engine {
     }
 }
 
+/// Pointer input a game makes up for one frame (see [`Game::synthetic_pointer`]),
+/// in the same space as [`InputState::mouse_position`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PointerEvent {
+    /// Put the pointer here.
+    Move(f32, f32),
+    /// Press and release a mouse button (0 left, 1 right, 2 middle) where the
+    /// pointer is.
+    Click(usize),
+    /// Press (`true`) or release a mouse button and leave it that way.
+    Button(usize, bool),
+    /// Turn the wheel, in lines (positive `y` is up).
+    Scroll(f32, f32),
+}
+
+fn apply_pointer_events(input: &mut InputState, events: Vec<PointerEvent>) {
+    for event in events {
+        match event {
+            PointerEvent::Move(x, y) => input.inject_mouse_move(x, y),
+            PointerEvent::Click(button) => input.inject_mouse_click(button),
+            PointerEvent::Button(button, down) => input.inject_mouse_button(button, down),
+            PointerEvent::Scroll(dx, dy) => input.inject_scroll(dx, dy),
+        }
+    }
+}
+
 pub trait Game: 'static + Sized {
     fn new(engine: &mut Engine) -> Self;
+
+    /// Pointer input the game makes up this frame: a gamepad driving a focus
+    /// cursor, say. Asked once a frame, after the gamepads update and before
+    /// [`Game::update`], and applied to the engine's input as if the mouse had
+    /// done it, so a mouse-driven interface takes it unchanged. A real mouse
+    /// moving afterwards moves the pointer back, so the two can be mixed.
+    fn synthetic_pointer(&mut self, _engine: &Engine) -> Vec<PointerEvent> {
+        Vec::new()
+    }
 
     fn update(&mut self, engine: &Engine, frame: &mut Frame);
 
@@ -1907,6 +1942,8 @@ pub fn run<G: Game>(config: EngineConfig) -> Result<(), Box<dyn std::error::Erro
             let shot = play_script
                 .as_mut()
                 .and_then(|script| script.step(&mut engine.input, &headless_frame));
+            let pointer = game.synthetic_pointer(&engine);
+            apply_pointer_events(&mut engine.input, pointer);
             headless_frame.begin_with_fonts(
                 engine.game_size(),
                 engine.font_atlas(),
@@ -2056,6 +2093,8 @@ pub fn run<G: Game>(config: EngineConfig) -> Result<(), Box<dyn std::error::Erro
                     while engine.time.consume_fixed_step() {
                         game.fixed_update(&engine);
                     }
+                    let pointer = game.synthetic_pointer(&engine);
+                    apply_pointer_events(&mut engine.input, pointer);
                     frame.begin_with_fonts(engine.game_size(), engine.font_atlas(), engine.fonts());
                     frame.set_pixel_grid(engine.renderer.canvas_pixel_grid(engine.game_size()));
                     game.update(&engine, &mut frame);

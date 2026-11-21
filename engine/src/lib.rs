@@ -24,7 +24,7 @@ pub mod netcode;
 
 pub use app::run;
 pub use app::run_with_scenes;
-pub use app::{Engine, EngineConfig, Game, ScaleMode};
+pub use app::{Engine, EngineConfig, Game, PointerEvent, ScaleMode};
 pub use assets::Color;
 pub use debug::{DebugLogEntry, DebugLogLevel};
 pub use input::InputState;

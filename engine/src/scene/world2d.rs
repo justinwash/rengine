@@ -1646,6 +1646,14 @@ impl SceneWorld2D {
             .map(|(handle, _)| *handle)
     }
 
+    /// Every click target the last draw put on screen, with the rect it
+    /// showed at, in draw order (topmost last). For navigating between them
+    /// without a mouse: a gamepad's focus moves over exactly what a pointer
+    /// could have clicked.
+    pub fn drawn_click_targets(&self) -> Vec<(NodeHandle2D, Rect)> {
+        self.drawn_clicks.borrow().clone()
+    }
+
     /// Whether the last draw put any click target on screen: a modal drawn
     /// by its own world says it is up this way.
     pub fn drew_click_targets(&self) -> bool {
