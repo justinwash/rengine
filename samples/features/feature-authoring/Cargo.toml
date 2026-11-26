@@ -1,0 +1,11 @@
+[package]
+name = "rengine-feature-authoring"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "rengine-feature-authoring"
+path = "src/main.rs"
+
+[dependencies]
+rengine = { path = "../../../engine" }

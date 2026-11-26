@@ -1,4 +1,5 @@
 pub mod app;
+pub mod authoring;
 pub mod math;
 
 pub mod input;
