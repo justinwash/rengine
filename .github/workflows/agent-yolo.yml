@@ -1,0 +1,33 @@
+name: agent-yolo checks
+
+on:
+  push:
+    branches: [agent-yolo, "yolo/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: agent-yolo-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libwayland-dev libasound2-dev libudev-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95.0"
+
+      - name: Engine tests
+        run: cargo test -p rengine
