@@ -110,6 +110,11 @@ pub struct Canvas {
     /// this: a wrap width stays where the author put it, so larger text wraps
     /// sooner rather than the paragraph growing sideways off the panel.
     text_scale: f32,
+    /// No text paints smaller than this, whatever it was authored at and
+    /// whatever `text_scale` says. `0.0` (the default) is no floor. Applied in
+    /// [`text_px`](Self::text_px), with the scale, so measuring and drawing
+    /// cannot disagree.
+    min_text_size: f32,
     /// Where this canvas's coordinates land in physical pixels, so a smooth
     /// face is rasterised at the size it appears and placed on whole pixels.
     pixel_grid: PixelGrid,
@@ -234,6 +239,7 @@ impl Canvas {
             fonts,
             tracking: 0.0,
             text_scale: 1.0,
+            min_text_size: 0.0,
             pixel_grid: PixelGrid::default(),
             audit: node_records_enabled().then(Box::default),
         }
@@ -351,6 +357,29 @@ impl Canvas {
         self.text_scale
     }
 
+    /// Set the smallest size any text paints at, in the same units as an
+    /// authored size after `text_scale`. A readability floor for small
+    /// screens: a game that authors fine print at 8 can promise a handheld
+    /// player nothing smaller than 14. Returns the previous value.
+    ///
+    /// It changes glyph sizes only. `em` lengths and wrap widths stay where the
+    /// author put them, so a box sized for the smaller text has to be given
+    /// room.
+    pub fn set_min_text_size(&mut self, size: f32) -> f32 {
+        std::mem::replace(&mut self.min_text_size, size.max(0.0))
+    }
+
+    /// The readability floor in force (`0.0` when there is none).
+    pub fn min_text_size(&self) -> f32 {
+        self.min_text_size
+    }
+
+    /// The size a run authored at `size` paints at: scaled, then held to the
+    /// floor. Every measuring and drawing path takes its size from here.
+    fn text_px(&self, size: f32) -> f32 {
+        (size * self.text_scale).max(self.min_text_size)
+    }
+
     /// Set the extra spacing inserted after each glyph, in pixels at the
     /// drawn size. Applies to every subsequent text draw *and* measurement on
     /// this canvas until changed, so alignment and content sizing stay
@@ -395,7 +424,7 @@ impl Canvas {
         size: f32,
         tracking: f32,
     ) -> (f32, f32) {
-        let size = size * self.text_scale;
+        let size = self.text_px(size);
         let (w, h) = match self.font_atlas_opt(font) {
             Some(atlas) => atlas.measure_text(text, size),
             None => crate::text::measure_builtin_text(text, size),
@@ -459,13 +488,13 @@ impl Canvas {
     pub fn measure_text_in(&self, font: FontId, text: &str, size: f32) -> (f32, f32) {
         let (w, h) = self
             .font_atlas(font)
-            .measure_text(text, size * self.text_scale);
+            .measure_text(text, self.text_px(size));
         (w + self.tracking_width(text), h)
     }
 
     /// [`line_height`](Self::line_height) in a specific font.
     pub fn line_height_in(&self, font: FontId, size: f32) -> f32 {
-        let size = size * self.text_scale;
+        let size = self.text_px(size);
         match self.font_atlas_opt(font) {
             Some(atlas) => atlas.line_height(size),
             // Measuring without a bound atlas: the builtin face's own line box.
@@ -1059,7 +1088,7 @@ impl Canvas {
         atlas: &FontAtlas,
     ) {
         self.set_font(atlas.id().0);
-        let size = size * self.text_scale;
+        let size = self.text_px(size);
         let scale = atlas.scale(size);
         let c = color.to_array();
         // `y` is the line box's top; a glyph's `y_offset` is its bottom
@@ -1164,7 +1193,7 @@ impl Canvas {
         atlas: &FontAtlas,
     ) {
         self.set_font(atlas.id().0);
-        let size = size * self.text_scale;
+        let size = self.text_px(size);
         let scale = atlas.scale(size);
         let tracking = self.tracking;
         // `y` is the line box's top, as in `text_with_font`.
@@ -1373,7 +1402,7 @@ impl Canvas {
             // scales its own copy of the raw `size`.
             let total_w: f32 = spans
                 .iter()
-                .map(|(s, _)| atlas.measure_text(s, size * self.text_scale).0)
+                .map(|(s, _)| atlas.measure_text(s, self.text_px(size)).0)
                 .sum();
             match align {
                 TextAlign::Center => -total_w / 2.0,
@@ -1446,7 +1475,7 @@ impl Canvas {
         // own copy.
         let lines = wrap_text(
             text,
-            size * self.text_scale,
+            self.text_px(size),
             max_width,
             self.font_atlas(font),
         );
@@ -1471,7 +1500,7 @@ impl Canvas {
         // so they cannot disagree about where the breaks fall.
         // Scaled in the closure only: `line_height_in` below scales its own.
         let measure = |run: &str| {
-            let size = size * self.text_scale;
+            let size = self.text_px(size);
             match self.font_atlas_opt(font) {
                 Some(atlas) => atlas.measure_text(run, size).0,
                 None => crate::text::measure_builtin_text(run, size).0,
@@ -1544,7 +1573,7 @@ impl Canvas {
         // `y` is the first line box's top; each subsequent line is one leaded
         // step lower, so the block occupies exactly `block_height`.
         // The step scales; `text_aligned_in` per line scales its own copy.
-        let step = self.font_atlas(font).line_height(size * self.text_scale) * leading;
+        let step = self.font_atlas(font).line_height(self.text_px(size)) * leading;
         for (i, line) in lines.iter().enumerate() {
             let ly = y - (i as f32) * step;
             self.text_aligned_in(font, x, ly, line, size, color, align);
@@ -1552,12 +1581,12 @@ impl Canvas {
     }
 
     pub fn measure_text(&self, text: &str, size: f32) -> (f32, f32) {
-        let (w, h) = self.atlas().measure_text(text, size * self.text_scale);
+        let (w, h) = self.atlas().measure_text(text, self.text_px(size));
         (w + self.tracking_width(text), h)
     }
 
     pub fn line_height(&self, size: f32) -> f32 {
-        self.atlas().line_height(size * self.text_scale)
+        self.atlas().line_height(self.text_px(size))
     }
 }
 
@@ -2031,6 +2060,21 @@ mod tests {
         // Non-ASCII is skipped by the draw loop, so it must not be counted
         // here either — otherwise the measure is wider than the paint.
         assert_eq!(w("A\u{2022}B", 4.0), w("AB", 4.0));
+    }
+
+    #[test]
+    fn the_minimum_text_size_lifts_only_what_is_under_it() {
+        let text = "PIT WALL";
+        let plain = Canvas::for_test((800, 600));
+        let mut floored = Canvas::for_test((800, 600));
+        assert_eq!(floored.set_min_text_size(14.0), 0.0, "no floor by default");
+        let width = |c: &Canvas, size: f32| c.measure_text_tracked(FontId::DEFAULT, text, size, 0.0).0;
+        assert_eq!(width(&floored, 8.0), width(&plain, 14.0), "under the floor");
+        assert_eq!(width(&floored, 20.0), width(&plain, 20.0), "over the floor");
+        // The floor is applied after the scale, not scaled by it.
+        floored.set_text_scale(1.5);
+        assert_eq!(width(&floored, 8.0), width(&plain, 14.0));
+        assert_eq!(width(&floored, 12.0), width(&plain, 18.0));
     }
 
     /// `text_scale` must land on every measuring path **exactly once**.
