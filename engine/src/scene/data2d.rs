@@ -803,7 +803,10 @@ fn draw_ui_kind_dyn(
                 // Degrees rather than radians because a scene is authored by a
                 // person: "30" is a thing somebody can type and reason about.
                 let spin = ui_f32(&get, "ui_rotation", text_scale).unwrap_or(0.0);
-                if spin.abs() < f32::EPSILON {
+                if let Some(slice) = image_slice(get) {
+                    // A sliced image is a frame: it is not rotated.
+                    draw_image_sliced(canvas, sprite, rect, color, slice, scale);
+                } else if spin.abs() < f32::EPSILON {
                     canvas.image_region(sprite.texture, x, y, w, h, sprite.uv_rect, color);
                 } else {
                     canvas.image_region_rotated(
@@ -1072,6 +1075,90 @@ fn ui_text_or_placeholder(get: &impl Fn(&str) -> Option<String>) -> String {
 ///
 /// A running game binds the key and never reaches the placeholder, so this
 /// cannot drift from real behaviour.
+/// `ui_slice` on `ui: "image"`: draw the image as a nine-slice frame.
+///
+/// A frame drawn by stretching one picture to every box it surrounds smears
+/// its pattern — a row of studs or a chequer turns into blurred stripes the
+/// moment the box is wider than the picture. Sliced, the four corners are
+/// drawn at their own size and the edges and middle **repeat** at their own
+/// size, so the pattern stays whole pixels on any box.
+///
+/// - `ui_slice` — the corner size, in pixels of the source image.
+/// - `ui_slice_source` — the source image's size in pixels, `"32"` or
+///   `"32,24"`. The canvas sees only a texture handle, not its size, so the
+///   author states it; without it the image draws stretched as before.
+///
+/// One source pixel draws as the node's scale, like a border width. Edge
+/// tiles start at the corner they follow and the last one is cut short.
+fn image_slice(get: &dyn Fn(&str) -> Option<String>) -> Option<(f32, f32, f32)> {
+    let corner = get("ui_slice")?.trim().parse::<f32>().ok()?;
+    let source = get("ui_slice_source")?;
+    let mut parts = source.split(',').map(|p| p.trim().parse::<f32>().ok());
+    let sw = parts.next()??;
+    let sh = match parts.next() {
+        Some(v) => v?,
+        None => sw,
+    };
+    (corner > 0.0 && sw > 0.0 && sh > 0.0).then_some((corner, sw, sh))
+}
+
+/// The spans one axis of a sliced image is cut into, as
+/// `(dest_start, dest_len, src_start, src_len)`: dest in screen pixels from
+/// the box's leading edge, src in source pixels from the image's.
+fn slice_spans(len: f32, corner: f32, source: f32, unit: f32) -> Vec<(f32, f32, f32, f32)> {
+    let corner = corner.min(source * 0.5);
+    // A box too small for both corners shrinks them, rather than overlapping.
+    let dest_corner = (corner * unit).min(len * 0.5);
+    let src_corner = if unit > 0.0 { dest_corner / unit } else { 0.0 };
+    let mut spans = vec![(0.0, dest_corner, 0.0, src_corner)];
+    let src_mid = source - 2.0 * corner;
+    let tile = src_mid * unit;
+    let end = len - dest_corner;
+    if tile > 0.0 {
+        let mut at = dest_corner;
+        while at < end - 0.001 {
+            let piece = tile.min(end - at);
+            spans.push((at, piece, corner, piece / unit));
+            at += piece;
+        }
+    }
+    spans.push((end, dest_corner, source - src_corner, src_corner));
+    spans
+}
+
+fn draw_image_sliced(
+    canvas: &mut Canvas,
+    sprite: &PrefabSprite2D,
+    rect: (f32, f32, f32, f32),
+    color: Color,
+    (corner, sw, sh): (f32, f32, f32),
+    scale: Vec2,
+) {
+    let (x, y, w, h) = rect;
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let [u0, v0, uw, vh] = sprite.uv_rect;
+    let cols = slice_spans(w, corner, sw, scale.x);
+    let rows = slice_spans(h, corner, sh, scale.y);
+    for &(dy, dh, sy, sht) in &rows {
+        if dh <= 0.0 {
+            continue;
+        }
+        // Rows are measured down from the top; the canvas is y-up.
+        let cy = y + h - dy - dh;
+        let v = v0 + vh * (sy / sh);
+        let vlen = vh * (sht / sh);
+        for &(dx, dw, sx, swt) in &cols {
+            if dw <= 0.0 {
+                continue;
+            }
+            let uv = [u0 + uw * (sx / sw), v, uw * (swt / sw), vlen];
+            canvas.image_region(sprite.texture, x + dx, cy, dw, dh, uv, color);
+        }
+    }
+}
+
 fn ui_f32(get: &impl Fn(&str) -> Option<String>, name: &str, text_scale: f32) -> Option<f32> {
     let raw = get(name);
     match raw.as_deref().map(str::trim) {
