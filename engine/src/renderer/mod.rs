@@ -695,6 +695,26 @@ impl Renderer {
             );
         }
 
+        // A mip chain only for uploaded art, and only when asked for: a render
+        // target is redrawn every frame and would need its chain rebuilt.
+        let chain = match pixels {
+            Some(pixels) if self.mipmaps && !render_target => mip_chain(width, height, pixels),
+            Some(pixels) => vec![(width, height, pixels.to_vec())],
+            None => Vec::new(),
+        };
+        self.build_texture_from_chain(width, height, chain, render_target, label)
+    }
+
+    /// [`build_texture`](Self::build_texture) with its levels already made:
+    /// level 0 first, each `(width, height, rgba)`. Empty for a render target.
+    fn build_texture_from_chain(
+        &self,
+        width: u32,
+        height: u32,
+        chain: Vec<(u32, u32, Vec<u8>)>,
+        render_target: bool,
+        label: &'static str,
+    ) -> GpuTexture {
         let size = wgpu::Extent3d {
             width,
             height,
@@ -704,14 +724,6 @@ impl Renderer {
         if render_target {
             usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
         }
-
-        // A mip chain only for uploaded art, and only when asked for: a render
-        // target is redrawn every frame and would need its chain rebuilt.
-        let chain = match pixels {
-            Some(pixels) if self.mipmaps && !render_target => mip_chain(width, height, pixels),
-            Some(pixels) => vec![(width, height, pixels.to_vec())],
-            None => Vec::new(),
-        };
         let mip_level_count = chain.len().max(1) as u32;
 
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -720,7 +732,13 @@ impl Renderer {
             mip_level_count,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            // A render target is drawn by the same pipelines as the screen,
+            // so it takes the screen's format (Bgra8 on many adapters): an
+            // Rgba8 target fails validation the moment anything draws to it.
+            format: match render_target {
+                true => self.surface_config.format,
+                false => wgpu::TextureFormat::Rgba8UnormSrgb,
+            },
             usage,
             view_formats: &[],
         });
@@ -801,6 +819,43 @@ impl Renderer {
             "sprite_texture",
         ));
         id
+    }
+
+    /// Many textures at once, each `(width, height, rgba)`: their mip chains
+    /// (when mipmaps are on) are worked out across the machine's cores, then
+    /// uploaded in order. For a game that makes thousands of sprites at
+    /// startup, where building each chain in turn is most of the wait.
+    pub fn create_textures(&mut self, items: &[(u32, u32, &[u8])]) -> Vec<TextureId> {
+        for (w, h, pixels) in items {
+            assert_eq!(pixels.len(), (w * h * 4) as usize, "pixel data length must match width × height × 4");
+        }
+        let mipmaps = self.mipmaps;
+        let chain_of = |&(w, h, pixels): &(u32, u32, &[u8])| match mipmaps {
+            true => mip_chain(w, h, pixels),
+            false => vec![(w, h, pixels.to_vec())],
+        };
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).max(1);
+        let chunk = items.len().div_ceil(threads).max(1);
+        let chains: Vec<Vec<(u32, u32, Vec<u8>)>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = items
+                .chunks(chunk)
+                .map(|part| scope.spawn(move || part.iter().map(chain_of).collect::<Vec<_>>()))
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().expect("a mip chain worker panicked"))
+                .collect()
+        });
+        items
+            .iter()
+            .zip(chains)
+            .map(|(&(w, h, _), chain)| {
+                let id = TextureId(self.textures.len());
+                let texture = self.build_texture_from_chain(w, h, chain, false, "sprite_texture");
+                self.textures.push(texture);
+                id
+            })
+            .collect()
     }
 
     pub fn replace_texture(&mut self, id: TextureId, width: u32, height: u32, pixels: &[u8]) {
@@ -992,8 +1047,14 @@ impl Renderer {
         let target_view = &self.textures[texture_index].view;
         let device = &self.device;
         let canvas_pipeline = &self.canvas_pipeline;
-        let canvas_vb = &mut self.canvas_vb;
-        let canvas_vb_capacity = &mut self.canvas_vb_capacity;
+        // Its own vertex buffer, not the screen's: buffer writes all land
+        // before the frame's commands run, so a target drawn from the shared
+        // buffer would draw whatever the screen's canvas wrote there last.
+        let count = frame.canvases.iter().map(|c| c.vertices().len()).sum::<usize>().max(1);
+        let mut target_vb = canvas::vertex_buffer(device, count);
+        let mut target_vb_capacity = count;
+        let canvas_vb = &mut target_vb;
+        let canvas_vb_capacity = &mut target_vb_capacity;
         let queue = &self.queue;
         let fonts = &self.fonts;
         let textures = &self.textures;

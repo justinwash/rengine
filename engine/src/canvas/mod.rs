@@ -1345,6 +1345,22 @@ impl Canvas {
         self.verts.extend_from_slice(&[v(0), v(1), v(2), v(0), v(2), v(3)]);
     }
 
+    /// Move every vertex drawn so far: each position (in normalised device
+    /// coordinates) times `scale`, plus `offset`.
+    ///
+    /// For drawing in one surface's coordinates onto a render target that is
+    /// a scaled copy of it: a game world drawn in screen pixels, squeezed onto
+    /// a target at the art's own resolution, then drawn back up to the screen
+    /// in whole art pixels. Clip rects are not moved; draw unclipped.
+    pub fn remap_ndc(&mut self, scale: f32, offset: [f32; 2]) {
+        for v in &mut self.verts {
+            v.position = [
+                v.position[0] * scale + offset[0],
+                v.position[1] * scale + offset[1],
+            ];
+        }
+    }
+
     pub fn image_region(
         &mut self,
         texture: TextureId,
