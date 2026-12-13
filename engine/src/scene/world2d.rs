@@ -2805,10 +2805,17 @@ impl SceneWorld2D {
         // children asked for rather than being drawn over their padding.
         let (border_x, border_y) = super::data2d::border_extent(&get, node.transform.scale);
 
+        // A `ui_scale` node lays its children out in its own rect divided by
+        // the scale, padding and border included (`draw_node_on_canvas`), so
+        // the box they ask for is that many times larger.
+        let child_scale = get("ui_scale")
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or(1.0);
         node.content_size.set(Some(clamp_to_min(
             (
-                content_w + pad_left + pad_right + border_x,
-                content_h + pad_top + pad_bottom + border_y,
+                (content_w + pad_left + pad_right + border_x) * child_scale,
+                (content_h + pad_top + pad_bottom + border_y) * child_scale,
             ),
             &prop_f32,
         )));
@@ -2889,7 +2896,9 @@ impl SceneWorld2D {
             !node.children.is_empty(),
         );
         if ui_visible && node.property("ui").is_some() {
-            let (x, y, w, h) = ui_rect;
+            // Hit rects are kept in the canvas's own coordinates, so a button
+            // inside a `ui_scale` subtree is clickable where it appears.
+            let (x, y, w, h) = canvas.to_outer_rect(ui_rect.0, ui_rect.1, ui_rect.2, ui_rect.3);
             node.ui_rect
                 .set(Some(Rect::from_pos_size(Vec2::new(x, y), Vec2::new(w, h))));
             if click {
@@ -2970,11 +2979,31 @@ impl SceneWorld2D {
             let (x, y, w, h) = ui_rect;
             canvas.push_clip(x, y, w, h);
         }
+        // `ui_scale: 2` draws this node's children twice as large: they lay
+        // out in a rect of this node's size divided by the scale, pinned to
+        // its top-left corner, and the canvas scales what they draw back up
+        // to fill it (`Canvas::push_scale`). One authored layout can then
+        // appear at several sizes and stay the same picture. The node itself
+        // (its fill, border, sprite) is drawn at its own rect, unscaled; its
+        // padding is in the children's units, since it is theirs to keep.
+        let scale = node
+            .property("ui_scale")
+            .map(|v| crate::scene::data2d::substitute_bindings(v, effective_bindings))
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|s| s.is_finite() && *s > 0.0 && (*s - 1.0).abs() > f32::EPSILON);
+        let inner_rect = match scale {
+            Some(s) => {
+                let (x, y, w, h) = ui_rect;
+                canvas.push_scale(x, y + h, s);
+                (x, y + h - h / s, w / s, h / s)
+            }
+            None => ui_rect,
+        };
         let children = node.children.clone();
         let child_refs =
-            self.resolve_child_references(node, ui_rect, &children, effective_bindings);
+            self.resolve_child_references(node, inner_rect, &children, effective_bindings);
         for (child, child_ref) in children.into_iter().zip(child_refs) {
-            if whole && Self::cut_by(child_ref, ui_rect) {
+            if whole && Self::cut_by(child_ref, inner_rect) {
                 // Not drawn, but still where the flow put it: a scroll offset
                 // is summed from the rows scrolled past (`resolved_rect`),
                 // and those are among the rows this skips.
@@ -2988,6 +3017,9 @@ impl SceneWorld2D {
                 continue;
             }
             self.draw_node_on_canvas(child, child_ref, time, canvas, effective_bindings, state);
+        }
+        if scale.is_some() {
+            canvas.pop_scale();
         }
         if clipped {
             canvas.pop_clip();

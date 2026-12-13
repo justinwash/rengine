@@ -118,6 +118,8 @@ pub struct Canvas {
     /// Where this canvas's coordinates land in physical pixels, so a smooth
     /// face is rasterised at the size it appears and placed on whole pixels.
     pixel_grid: PixelGrid,
+    /// Open [`push_scale`](Self::push_scale) scopes, innermost last.
+    scale_stack: Vec<ScaleScope>,
     /// What this canvas drew this frame, when `RENGINE_UI_AUDIT` is set
     /// (`audit.rs`). `None` otherwise, and every hook is one branch on it.
     audit: Option<Box<UiAudit>>,
@@ -156,6 +158,17 @@ impl PixelGrid {
         let (r, o) = (self.ratio.1, self.origin.1);
         half - ((o + (half - y) * r).round() - o) / r
     }
+}
+
+/// One open [`Canvas::push_scale`] scope: everything drawn since
+/// `vert_start` is scaled by `scale` about `origin` when it closes.
+#[derive(Clone, Copy, Debug)]
+struct ScaleScope {
+    origin: (f32, f32),
+    scale: f32,
+    vert_start: usize,
+    /// The grid in force when the scope opened, put back when it closes.
+    outer_grid: PixelGrid,
 }
 
 /// What one glyph of a run draws.
@@ -241,6 +254,7 @@ impl Canvas {
             text_scale: 1.0,
             min_text_size: 0.0,
             pixel_grid: PixelGrid::default(),
+            scale_stack: Vec::new(),
             audit: node_records_enabled().then(Box::default),
         }
     }
@@ -529,14 +543,86 @@ impl Canvas {
 
     /// The clip in force, in canvas space (origin centre, y up) like
     /// [`push_clip`](Self::push_clip)'s arguments; `None` when nothing clips.
+    /// Always the canvas's own coordinates, never a scale scope's: compare it
+    /// with [`to_outer_rect`](Self::to_outer_rect)'s answer.
     pub fn clip_in_canvas(&self) -> Option<(f32, f32, f32, f32)> {
         let [px, py, pw, ph] = *self.clip_stack.last()?;
         let (hw, hh) = (self.screen_size.0 as f32 / 2.0, self.screen_size.1 as f32 / 2.0);
         Some((px as f32 - hw, hh - py as f32 - ph as f32, pw as f32, ph as f32))
     }
 
+    /// Draw everything until the matching [`pop_scale`](Self::pop_scale)
+    /// `scale` times larger, about the canvas point `(ox, oy)`: a point drawn
+    /// at `(x, y)` lands at `(ox + (x - ox) * scale, oy + (y - oy) * scale)`.
+    ///
+    /// This is what lets one authored layout appear at 1x, 2x and so on and
+    /// stay the same picture: the subtree lays out and draws at its authored
+    /// size, and the scale is applied to the vertices it produced, so every
+    /// rect, border, nine-slice and pixel glyph grows together. A smooth face
+    /// is the exception that is handled rather than stretched: while a scope
+    /// is open the pixel grid is the scaled one, so glyphs are rasterised at
+    /// the size they appear and land on whole physical pixels.
+    ///
+    /// Scopes nest. A clip pushed inside one is in the scope's coordinates,
+    /// like everything else drawn there.
+    pub fn push_scale(&mut self, ox: f32, oy: f32, scale: f32) {
+        let outer_grid = self.pixel_grid;
+        let (hw, hh) = (self.screen_size.0 as f32 / 2.0, self.screen_size.1 as f32 / 2.0);
+        let (rx, ry) = outer_grid.ratio;
+        let (gx, gy) = outer_grid.origin;
+        // The grid that maps this scope's coordinates to the same physical
+        // pixels the outer grid maps their scaled positions to.
+        self.pixel_grid = PixelGrid {
+            ratio: (rx * scale, ry * scale),
+            origin: (
+                gx + (ox * (1.0 - scale) + hw) * rx - hw * rx * scale,
+                gy + (hh - oy * (1.0 - scale)) * ry - hh * ry * scale,
+            ),
+        };
+        self.scale_stack.push(ScaleScope {
+            origin: (ox, oy),
+            scale,
+            vert_start: self.verts.len(),
+            outer_grid,
+        });
+    }
+
+    /// Close the innermost [`push_scale`](Self::push_scale) scope.
+    pub fn pop_scale(&mut self) {
+        let Some(scope) = self.scale_stack.pop() else {
+            return;
+        };
+        self.pixel_grid = scope.outer_grid;
+        let (hw, hh) = (self.screen_size.0 as f32 / 2.0, self.screen_size.1 as f32 / 2.0);
+        let (ox, oy) = scope.origin;
+        let s = scope.scale;
+        for v in &mut self.verts[scope.vert_start..] {
+            let x = v.position[0] * hw;
+            let y = v.position[1] * hh;
+            v.position = [(ox + (x - ox) * s) / hw, (oy + (y - oy) * s) / hh];
+        }
+    }
+
+    /// `(x, y)` in the innermost scale scope's coordinates, as a point on the
+    /// canvas itself. The identity when no scope is open.
+    pub fn to_outer(&self, x: f32, y: f32) -> (f32, f32) {
+        self.scale_stack.iter().rev().fold((x, y), |(x, y), scope| {
+            let (ox, oy) = scope.origin;
+            (ox + (x - ox) * scope.scale, oy + (y - oy) * scope.scale)
+        })
+    }
+
+    /// A rect `(x, y, w, h)` (bottom-left, y up) in the innermost scale
+    /// scope's coordinates, as a rect on the canvas itself.
+    pub fn to_outer_rect(&self, x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
+        let (x0, y0) = self.to_outer(x, y);
+        let (x1, y1) = self.to_outer(x + w, y + h);
+        (x0, y0, x1 - x0, y1 - y0)
+    }
+
     pub fn push_clip(&mut self, x: f32, y: f32, w: f32, h: f32) {
         self.close_segment();
+        let (x, y, w, h) = self.to_outer_rect(x, y, w, h);
 
         let (sw, sh) = self.screen_size;
         let hw = sw as f32 / 2.0;
@@ -1978,6 +2064,39 @@ mod tests {
     /// painter a game needs: routing a mostly-constant ribbon through it cannot
     /// change the picture, so the varying case comes for free instead of as a
     /// second code path that drifts away from the first.
+    /// A scale scope draws its contents `scale` times larger about its
+    /// origin, nested scopes compose, and a clip pushed inside one lands
+    /// where the clipped content does.
+    #[test]
+    fn a_scale_scope_scales_what_it_draws_about_its_origin() {
+        let positions = |c: &Canvas| -> Vec<(f32, f32)> {
+            let (hw, hh) = (160.0, 120.0);
+            c.vertices().iter().map(|v| (v.position[0] * hw, v.position[1] * hh)).collect()
+        };
+        let mut plain = Canvas::for_test((320, 240));
+        plain.rect(-40.0, 0.0, 60.0, 40.0, Color::WHITE);
+        let mut scaled = Canvas::for_test((320, 240));
+        scaled.push_scale(-40.0, 60.0, 2.0);
+        scaled.rect(-40.0, 30.0, 30.0, 20.0, Color::WHITE);
+        scaled.pop_scale();
+        let close = |a: &[(f32, f32)], b: &[(f32, f32)]| {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(p, q)| (p.0 - q.0).abs() < 1e-3 && (p.1 - q.1).abs() < 1e-3)
+        };
+        assert!(close(&positions(&plain), &positions(&scaled)));
+
+        let mut nested = Canvas::for_test((320, 240));
+        nested.push_scale(0.0, 0.0, 2.0);
+        nested.push_scale(10.0, 10.0, 3.0);
+        assert_eq!(nested.to_outer(11.0, 10.0), (26.0, 20.0));
+        nested.push_clip(10.0, 10.0, 5.0, 5.0);
+        assert_eq!(nested.clip_in_canvas(), Some((20.0, 20.0, 30.0, 30.0)));
+        nested.pop_clip();
+        nested.pop_scale();
+        nested.pop_scale();
+        assert_eq!(nested.to_outer(11.0, 10.0), (11.0, 10.0));
+    }
+
     #[test]
     fn a_constant_width_ribbon_is_a_polyline() {
         let pts = [(20.0, 40.0), (90.0, 55.0), (150.0, 130.0), (60.0, 170.0)];
