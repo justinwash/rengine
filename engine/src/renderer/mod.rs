@@ -329,6 +329,12 @@ pub(crate) struct Renderer {
     texture_bind_group_layout: wgpu::BindGroupLayout,
     textures: Vec<GpuTexture>,
     sampler: wgpu::Sampler,
+    /// The sampler for textures that carry a mip chain: nearest when drawn
+    /// at their own size or larger, filtered through the chain when drawn
+    /// smaller. See [`Renderer::set_texture_mipmaps`].
+    mip_sampler: wgpu::Sampler,
+    /// Whether textures created from now on get a mip chain.
+    mipmaps: bool,
     pub(crate) white_texture: TextureId,
     render_targets: Vec<TextureId>,
 
@@ -600,6 +606,19 @@ impl Renderer {
             ..Default::default()
         });
 
+        // Magnification stays nearest, so a sprite drawn at its own size or
+        // larger keeps hard pixels; only minification reads the mip chain.
+        let mip_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("sprite_mip_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+
         let font_bgl = texture_bgl.clone();
         let canvas_pipeline = canvas::pipeline(&device, surface_format, &font_bgl);
         let canvas_vb_capacity = canvas::MAX_CANVAS_VERTICES;
@@ -619,6 +638,8 @@ impl Renderer {
             texture_bind_group_layout: texture_bgl,
             textures: Vec::new(),
             sampler,
+            mip_sampler,
+            mipmaps: false,
             white_texture: TextureId(0),
             render_targets: Vec::new(),
             canvas_pipeline,
@@ -684,10 +705,19 @@ impl Renderer {
             usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
         }
 
+        // A mip chain only for uploaded art, and only when asked for: a render
+        // target is redrawn every frame and would need its chain rebuilt.
+        let chain = match pixels {
+            Some(pixels) if self.mipmaps && !render_target => mip_chain(width, height, pixels),
+            Some(pixels) => vec![(width, height, pixels.to_vec())],
+            None => Vec::new(),
+        };
+        let mip_level_count = chain.len().max(1) as u32;
+
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size,
-            mip_level_count: 1,
+            mip_level_count,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
@@ -695,24 +725,33 @@ impl Renderer {
             view_formats: &[],
         });
 
-        if let Some(pixels) = pixels {
+        for (level, (w, h, data)) in chain.iter().enumerate() {
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &texture,
-                    mip_level: 0,
+                    mip_level: level as u32,
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
-                pixels,
+                data,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(4 * width),
-                    rows_per_image: Some(height),
+                    bytes_per_row: Some(4 * w),
+                    rows_per_image: Some(*h),
                 },
-                size,
+                wgpu::Extent3d {
+                    width: *w,
+                    height: *h,
+                    depth_or_array_layers: 1,
+                },
             );
         }
 
+        let sampler = if mip_level_count > 1 {
+            &self.mip_sampler
+        } else {
+            &self.sampler
+        };
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("texture_bg"),
@@ -724,7 +763,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: wgpu::BindingResource::Sampler(sampler),
                 },
             ],
         });
@@ -740,6 +779,16 @@ impl Renderer {
         let unpadded = width * BYTES_PER_PIXEL;
         let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         unpadded.div_ceil(alignment) * alignment
+    }
+
+    /// Give every texture created from now on a mip chain, so art drawn
+    /// smaller than its own size is filtered instead of dropping pixels (the
+    /// shimmer of a zoomed-out map). Drawn at its own size or larger it is
+    /// still sampled nearest: pixel art stays hard-edged at 100% and up.
+    /// Textures that already exist keep what they were made with; render
+    /// targets never get a chain.
+    pub fn set_texture_mipmaps(&mut self, on: bool) {
+        self.mipmaps = on;
     }
 
     pub fn create_texture(&mut self, width: u32, height: u32, pixels: &[u8]) -> TextureId {
@@ -1463,6 +1512,119 @@ impl Renderer {
             .as_ref()
             .map(|ofs| (ofs.width, ofs.height, ofs.scale_mode.get()))
     }
+}
+
+/// A texture's mip chain, level 0 first: each level half the last (rounded
+/// down, at least 1), every texel the average of the 2 x 2 above it.
+///
+/// Averaged in linear light with premultiplied alpha, so a sprite's edge does
+/// not darken where it meets its transparent surround, and each level's fully
+/// transparent texels take the colour of their nearest opaque neighbours
+/// ("alpha bleeding"), so the filter never blends in the black behind them.
+fn mip_chain(width: u32, height: u32, pixels: &[u8]) -> Vec<(u32, u32, Vec<u8>)> {
+    let to_lin: Vec<f32> = (0..256)
+        .map(|v| {
+            let c = v as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        })
+        .collect();
+    let to_srgb = |l: f32| -> u8 {
+        let l = l.clamp(0.0, 1.0);
+        let c = if l <= 0.003_130_8 {
+            l * 12.92
+        } else {
+            1.055 * l.powf(1.0 / 2.4) - 0.055
+        };
+        (c * 255.0 + 0.5) as u8
+    };
+
+    // Level 0 as premultiplied linear [r, g, b, a].
+    let (mut w, mut h) = (width as usize, height as usize);
+    let mut level: Vec<[f32; 4]> = pixels
+        .chunks_exact(4)
+        .map(|p| {
+            let a = p[3] as f32 / 255.0;
+            [to_lin[p[0] as usize] * a, to_lin[p[1] as usize] * a, to_lin[p[2] as usize] * a, a]
+        })
+        .collect();
+
+    let encode = |level: &[[f32; 4]], w: usize, h: usize| -> Vec<u8> {
+        let mut out = vec![0u8; w * h * 4];
+        let mut known = vec![false; w * h];
+        for (i, t) in level.iter().enumerate() {
+            if t[3] > 1e-4 {
+                out[i * 4] = to_srgb(t[0] / t[3]);
+                out[i * 4 + 1] = to_srgb(t[1] / t[3]);
+                out[i * 4 + 2] = to_srgb(t[2] / t[3]);
+                out[i * 4 + 3] = (t[3] * 255.0 + 0.5).min(255.0) as u8;
+                known[i] = true;
+            }
+        }
+        // Bleed colour into the transparent texels, a ring at a time; alpha
+        // stays zero, so nothing changes where the art is drawn.
+        for _ in 0..8 {
+            let mut next = known.clone();
+            for y in 0..h {
+                for x in 0..w {
+                    let i = y * w + x;
+                    if known[i] {
+                        continue;
+                    }
+                    let (mut sum, mut n) = ([0u32; 3], 0u32);
+                    for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                        let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                        if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                            continue;
+                        }
+                        let j = ny as usize * w + nx as usize;
+                        if known[j] {
+                            for k in 0..3 {
+                                sum[k] += out[j * 4 + k] as u32;
+                            }
+                            n += 1;
+                        }
+                    }
+                    if n > 0 {
+                        for k in 0..3 {
+                            out[i * 4 + k] = (sum[k] / n) as u8;
+                        }
+                        next[i] = true;
+                    }
+                }
+            }
+            known = next;
+        }
+        out
+    };
+
+    let mut chain = vec![(w as u32, h as u32, encode(&level, w, h))];
+    while w > 1 || h > 1 {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut next = vec![[0.0f32; 4]; nw * nh];
+        for y in 0..nh {
+            for x in 0..nw {
+                let mut acc = [0.0f32; 4];
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let sx = (x * 2 + dx).min(w - 1);
+                    let sy = (y * 2 + dy).min(h - 1);
+                    let t = level[sy * w + sx];
+                    for k in 0..4 {
+                        acc[k] += t[k] * 0.25;
+                    }
+                }
+                next[y * nw + x] = acc;
+            }
+        }
+        level = next;
+        w = nw;
+        h = nh;
+        chain.push((w as u32, h as u32, encode(&level, w, h)));
+    }
+    chain
 }
 
 pub(crate) fn blit_viewport(
