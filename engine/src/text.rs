@@ -35,6 +35,21 @@ pub(crate) struct GlyphEntry {
 pub(crate) const ATLAS_SIZE: u32 = 1024;
 pub(crate) const FONT_SIZE: f32 = 48.0;
 
+/// Every glyph's advance times `RENGINE_TEXT_STRETCH` (default 1): a
+/// localisation check. At 1.3 every run of text, measured, wrapped and drawn,
+/// takes the 30% more width a translation commonly needs, so the UI audit
+/// (`RENGINE_UI_AUDIT`) lists the boxes that would not hold it. Read once.
+pub(crate) fn advance_stretch() -> f32 {
+    static STRETCH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *STRETCH.get_or_init(|| {
+        std::env::var("RENGINE_TEXT_STRETCH")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| (0.5..=3.0).contains(v))
+            .unwrap_or(1.0)
+    })
+}
+
 /// The characters past ASCII an atlas rasterizes, when its face has them:
 /// Latin-1, and the punctuation, arrows and shapes game text reaches for.
 pub(crate) const EXTENDED: &[char] = &[
@@ -148,7 +163,8 @@ fn builtin_font_metrics() -> &'static BuiltinFontMetrics {
         .expect("failed to parse font");
         let mut advances = [0.0; 128];
         for c in 32u8..127 {
-            advances[c as usize] = font.metrics(c as char, FONT_SIZE).advance_width;
+            advances[c as usize] =
+                font.metrics(c as char, FONT_SIZE).advance_width * advance_stretch();
         }
         // Same definition as `build_atlas_from_bytes`: the font's own line
         // box, not the tallest glyph's ink.
@@ -339,7 +355,7 @@ impl FontAtlas {
             height_px: h as f32,
             x_offset: metrics.xmin as f32,
             y_offset: metrics.ymin as f32,
-            advance: metrics.advance_width,
+            advance: metrics.advance_width * advance_stretch(),
         };
         if w > 0 && h > 0 {
             // A clear texel on every side, so a quad that lands off the pixel
@@ -656,7 +672,7 @@ fn build_sized_atlas(
             height_px: if ink { m.height as f32 } else { 0.0 },
             x_offset: if ink { m.xmin as f32 } else { 0.0 },
             y_offset: if ink { m.ymin as f32 } else { 0.0 },
-            advance: m.advance_width,
+            advance: m.advance_width * advance_stretch(),
         })
     });
 
@@ -748,7 +764,7 @@ fn try_build_pixel_atlas(
                 height_px: 0.0,
                 x_offset: 0.0,
                 y_offset: 0.0,
-                advance: metrics.advance_width,
+                advance: metrics.advance_width * advance_stretch(),
             });
         }
 
@@ -784,7 +800,7 @@ fn try_build_pixel_atlas(
             height_px: gh as f32,
             x_offset: metrics.xmin as f32,
             y_offset: metrics.ymin as f32,
-            advance: metrics.advance_width,
+            advance: metrics.advance_width * advance_stretch(),
         };
         cursor_x += gw + PAD;
         row_height = row_height.max(gh);
