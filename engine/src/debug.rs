@@ -211,6 +211,9 @@ pub struct DebugUiState {
     pending_commands: VecDeque<String>,
     input_mode: DebugTextInputMode,
     captured_mouse_buttons: [bool; 3],
+    /// Whether F3, F4 and the backquote key open the overlay and console.
+    /// Off in a shipped game, so a player never lands in a developer panel.
+    hotkeys: bool,
 }
 
 impl DebugUiState {
@@ -231,7 +234,15 @@ impl DebugUiState {
             pending_commands: VecDeque::new(),
             input_mode: DebugTextInputMode::None,
             captured_mouse_buttons: [false; 3],
+            hotkeys: true,
         }
+    }
+
+    /// Whether the debug keys open the overlay and console (on by default;
+    /// see `EngineConfig::debug_hotkeys`).
+    pub fn with_hotkeys(mut self, hotkeys: bool) -> Self {
+        self.hotkeys = hotkeys;
+        self
     }
 
     /// Replace the game's overlay lines (see `Game::debug_overlay_lines`).
@@ -346,7 +357,7 @@ impl DebugUiState {
             _ => return self.is_text_input_active(),
         };
 
-        if event.state == ElementState::Pressed {
+        if event.state == ElementState::Pressed && self.hotkeys {
             if key == KeyCode::F3 {
                 self.toggle_overlay();
                 return true;
