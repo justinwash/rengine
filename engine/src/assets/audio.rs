@@ -240,6 +240,19 @@ impl AudioSystem {
         clip: &AudioClip,
         volume: f32,
     ) -> Result<(), AssetError> {
+        self.play_on_bus_at_speed(bus, clip, volume, 1.0)
+    }
+
+    /// [`Self::play_on_bus`] at `speed` times its rate, which moves its pitch
+    /// with it: 2.0 is an octave up and twice as fast. For a sound that should
+    /// vary each time it plays (a pass-by, footsteps). Clamped to 0.25..=4.
+    pub fn play_on_bus_at_speed(
+        &self,
+        bus: AudioBus,
+        clip: &AudioClip,
+        volume: f32,
+        speed: f32,
+    ) -> Result<(), AssetError> {
         self.cleanup_sinks();
         if self.handle.is_none() && self.allow_headless_noop {
             self.decode_clip(clip)?;
@@ -247,6 +260,10 @@ impl AudioSystem {
         }
         let sink = self.new_sink(&clip.path)?;
         sink.set_volume(self.final_volume(bus, volume));
+        let speed = if speed.is_finite() { speed.clamp(0.25, 4.0) } else { 1.0 };
+        if speed != 1.0 {
+            sink.set_speed(speed);
+        }
         let source = self.decode_clip(clip)?;
         sink.append(source);
         self.active_sinks.borrow_mut().push(ActiveSink {

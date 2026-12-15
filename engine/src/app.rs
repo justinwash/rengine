@@ -1151,6 +1151,18 @@ impl Engine {
         self.audio.play_on_bus(bus, clip, volume)
     }
 
+    /// Play `clip` once on `bus` at `speed` times its rate (and pitch). See
+    /// `AudioSystem::play_on_bus_at_speed`.
+    pub fn play_sound_on_bus_at_speed(
+        &self,
+        bus: AudioBus,
+        clip: &AudioClip,
+        volume: f32,
+        speed: f32,
+    ) -> Result<(), AssetError> {
+        self.audio.play_on_bus_at_speed(bus, clip, volume, speed)
+    }
+
     /// Loop `clip` on `bus` until stopped, fading in over `fade_in` seconds.
     /// For beds: engines, crowds, rain. See `AudioSystem::play_loop_on_bus`.
     pub fn play_loop_on_bus(
@@ -2853,6 +2865,18 @@ impl Engine3D {
         volume: f32,
     ) -> Result<(), AssetError> {
         self.audio.play_on_bus(bus, clip, volume)
+    }
+
+    /// Play `clip` once on `bus` at `speed` times its rate (and pitch). See
+    /// `AudioSystem::play_on_bus_at_speed`.
+    pub fn play_sound_on_bus_at_speed(
+        &self,
+        bus: AudioBus,
+        clip: &AudioClip,
+        volume: f32,
+        speed: f32,
+    ) -> Result<(), AssetError> {
+        self.audio.play_on_bus_at_speed(bus, clip, volume, speed)
     }
 
     /// Loop `clip` on `bus` until stopped, fading in over `fade_in` seconds.
