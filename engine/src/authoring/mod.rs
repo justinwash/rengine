@@ -15,10 +15,12 @@
 
 mod paint;
 mod path;
+mod spline_tool;
 mod stamp;
 
 pub use paint::{PaintEdit, PaintTool};
 pub use path::{PathEdit, PathHover, PathTool};
+pub use spline_tool::{SplineEdit, SplineHover, SplineTool, SplineToolOptions};
 pub use stamp::{Stamp, StampEdit, StampTool};
 
 use crate::assets::Color;
@@ -126,6 +128,10 @@ pub struct Pointer {
     pub delete: bool,
     /// R this frame: turn the selection a quarter.
     pub rotate: bool,
+    /// Either Control key held.
+    pub ctrl: bool,
+    /// Seconds since the engine started: how a tool tells a double-click.
+    pub time: f64,
 }
 
 impl Pointer {
@@ -147,6 +153,8 @@ impl Pointer {
             shift: input.is_key_down(KeyCode::ShiftLeft) || input.is_key_down(KeyCode::ShiftRight),
             delete: input.is_key_pressed(KeyCode::Delete) || input.is_key_pressed(KeyCode::Backspace),
             rotate: input.is_key_pressed(KeyCode::KeyR),
+            ctrl: input.is_key_down(KeyCode::ControlLeft) || input.is_key_down(KeyCode::ControlRight),
+            time: engine.time().total_time() as f64,
         }
     }
 }

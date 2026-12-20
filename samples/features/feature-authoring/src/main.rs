@@ -5,11 +5,17 @@
 //! right-click or Delete to remove. Paint: drag to paint, right-click to pick,
 //! Space swaps grass and sand, [ ] brush size. Stamps: press to place or pick
 //! up, R turns, right-click or Delete removes, K changes the kind, Tab puts the
-//! kind away (select only). Middle-drag pans, the wheel zooms.
+//! kind away (select only). 4 spline: drag an anchor or the selected one's
+//! handles, double-click an anchor for auto handles, drag a width tick, drag a
+//! marker along the road, press the curve to add an anchor. 5 draws a new loop:
+//! press to add anchors, press the first to close it. Middle-drag pans, the
+//! wheel zooms.
 
 use rengine::authoring::{
-    Grid, PaintTool, PanZoomView, PathEdit, PathTool, Pointer, Stamp, StampTool, ToolStyle, View2D,
+    Grid, PaintTool, PanZoomView, PathEdit, PathTool, Pointer, SplineEdit, SplineTool, SplineToolOptions, Stamp,
+    StampTool, ToolStyle, View2D,
 };
+use rengine::math::{Spline, SplinePath};
 use rengine::*;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -17,7 +23,12 @@ enum Mode {
     Path,
     Paint,
     Stamps,
+    Spline,
 }
+
+/// The spline's markers: a start line and a finish.
+static MARKERS: [Color; 2] = [Color::new(1.0, 1.0, 1.0, 1.0), Color::new(0.95, 0.45, 0.3, 1.0)];
+const WIDTH: f64 = 1.6;
 
 const GROUND: [Color; 2] = [
     Color::new(0.30, 0.46, 0.27, 1.0),
@@ -40,6 +51,9 @@ struct AuthoringDemo {
     paint: PaintTool,
     stamps: Vec<Stamp>,
     stamp_tool: StampTool,
+    spline: Spline,
+    spline_tool: SplineTool,
+    markers: Vec<f64>,
     log: Vec<String>,
 }
 
@@ -56,6 +70,11 @@ impl Game for AuthoringDemo {
                 Vec2::new(a.cos() * 9.0, a.sin() * 5.5)
             })
             .collect();
+        let spline = Spline::through(
+            [(-9.0, -2.0), (-4.0, -5.0), (6.0, -5.0), (9.0, 0.0), (5.0, 5.0), (-6.0, 4.0)]
+                .map(|(x, y)| DVec2::new(x, y)),
+            true,
+        );
         let grid = Grid::new(Vec2::new(-15.0, -10.0), 1.0, 30, 20);
         let mut stamp_tool = StampTool::new();
         stamp_tool.kind = Some(0);
@@ -70,16 +89,24 @@ impl Game for AuthoringDemo {
             paint: PaintTool::new(1),
             stamps: Vec::new(),
             stamp_tool,
+            spline,
+            spline_tool: SplineTool::new(),
+            markers: vec![0.5, 3.5],
             log: Vec::new(),
         }
     }
 
     fn update(&mut self, engine: &Engine, _frame: &mut Frame) {
         let input = engine.input();
-        for (key, mode) in [(KeyCode::Digit1, Mode::Path), (KeyCode::Digit2, Mode::Paint), (KeyCode::Digit3, Mode::Stamps)] {
+        for (key, mode) in [(KeyCode::Digit1, Mode::Path), (KeyCode::Digit2, Mode::Paint), (KeyCode::Digit3, Mode::Stamps), (KeyCode::Digit4, Mode::Spline)] {
             if input.is_key_pressed(key) {
                 self.mode = mode;
             }
+        }
+        if input.is_key_pressed(KeyCode::Digit5) {
+            self.mode = Mode::Spline;
+            self.spline = Spline::default();
+            self.markers.clear();
         }
         let p = Pointer::from_engine(engine);
         self.view.handle(&p);
@@ -111,6 +138,21 @@ impl Game for AuthoringDemo {
                     match edit {
                         rengine::authoring::PaintEdit::Painted(c) => note(format!("paint: {} cells", c.len())),
                         other => note(format!("paint: {other:?}")),
+                    }
+                }
+            }
+            Mode::Spline => {
+                let opts = self.spline_options();
+                let edits = self.spline_tool.update(&p, &self.view, &mut self.spline, &mut self.markers, &opts, &self.style);
+                for edit in edits {
+                    if edit == SplineEdit::Closed && self.markers.is_empty() {
+                        self.markers = vec![0.5, 1.5];
+                    }
+                    if !matches!(edit, SplineEdit::Moved(_) | SplineEdit::Shaped(_) | SplineEdit::Value(_) | SplineEdit::Marker(_)) {
+                        self.log.push(format!("spline: {edit:?}"));
+                        if self.log.len() > 6 {
+                            self.log.remove(0);
+                        }
                     }
                 }
             }
@@ -154,6 +196,25 @@ impl Game for AuthoringDemo {
             color.a = alpha;
             c.rect(a.x + 2.0, a.y + 2.0, b.x - a.x - 4.0, b.y - a.y - 4.0, color);
         }
+        if self.mode == Mode::Spline {
+            // The spline is a road whose width eases from anchor to anchor.
+            if self.spline.segment_count() > 0 {
+                let path = SplinePath::new(&self.spline, 0.05);
+                let pts = path.sample(0.2);
+                let edge = |pt: &rengine::math::SplinePoint, side: f64| {
+                    let half = path.value_at(pt.s, WIDTH) * 0.5 * side;
+                    v.to_screen((pt.pos + pt.normal * half).as_vec2())
+                };
+                let n = if self.spline.closed { pts.len() } else { pts.len() - 1 };
+                for k in 0..n {
+                    let (a, b) = (&pts[k], &pts[(k + 1) % pts.len()]);
+                    let quad = [edge(a, 1.0), edge(a, -1.0), edge(b, -1.0), edge(b, 1.0)];
+                    c.polygon(&quad.map(|q| (q.x, q.y)), Color::new(0.2, 0.2, 0.22, 1.0));
+                }
+            }
+            let opts = self.spline_options();
+            self.spline_tool.draw(c, v, &self.spline, &self.markers, &opts, &self.style);
+        }
         // The path is the road: drawn wide, then the tool's own line and handles.
         let road: Vec<(f32, f32)> = self
             .path
@@ -164,13 +225,18 @@ impl Game for AuthoringDemo {
                 (s.x, s.y)
             })
             .collect();
-        c.polyline(&road, 1.6 * v.scale(), Color::new(0.2, 0.2, 0.22, 1.0));
+        if self.mode != Mode::Spline {
+            c.polyline(&road, 1.6 * v.scale(), Color::new(0.2, 0.2, 0.22, 1.0));
+        }
         match self.mode {
+            Mode::Spline => {}
             Mode::Path => self.path_tool.draw(c, v, &self.path, true, &self.style),
             Mode::Paint => self.paint.draw(c, v, &self.grid, &self.style),
             Mode::Stamps => self.stamp_tool.draw(c, v, &self.grid, &self.stamps, &footprint, &self.style),
         }
         let mode = match self.mode {
+            Mode::Spline if !self.spline.closed => "DRAW  press to add anchors, press the first to close".to_string(),
+            Mode::Spline => "SPLINE  drag anchors, handles, width ticks, markers / double-click: auto".to_string(),
             Mode::Path => "PATH  drag a point / press a line to add / right-click removes".to_string(),
             Mode::Paint => format!(
                 "PAINT  {}  brush {}  (space swaps, [ ] size, right-click picks)",
@@ -182,10 +248,22 @@ impl Game for AuthoringDemo {
                 self.stamp_tool.kind.map_or("select", |k| KINDS[k].0)
             ),
         };
-        c.text(-hw + 16.0, hh - 28.0, "1 path   2 paint   3 stamps", 16.0, Color::WHITE);
+        c.text(-hw + 16.0, hh - 28.0, "1 path   2 paint   3 stamps   4 spline   5 draw", 16.0, Color::WHITE);
         c.text(-hw + 16.0, hh - 50.0, &mode, 14.0, Color::new(0.8, 0.8, 0.85, 1.0));
         for (k, line) in self.log.iter().enumerate() {
             c.text(-hw + 16.0, -hh + 16.0 + 18.0 * (self.log.len() - 1 - k) as f32, line, 13.0, Color::new(0.6, 0.62, 0.7, 1.0));
+        }
+    }
+}
+
+impl AuthoringDemo {
+    fn spline_options(&self) -> SplineToolOptions {
+        SplineToolOptions {
+            min_anchors: 3,
+            append: !self.spline.closed,
+            value_default: Some(WIDTH),
+            value_range: (0.6, 4.0),
+            marker_colors: &MARKERS,
         }
     }
 }
