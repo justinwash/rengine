@@ -986,7 +986,15 @@ fn draw_ui_kind_dyn(
                 .collect();
             let line_h = canvas.line_height_in(font, size);
             let line_top = ty + th - (th - line_h) * 0.5;
-            canvas.text_spans_aligned_in(font, tx, line_top, &spans, size, align);
+            // The run is placed about its anchor, as `text` places a line: a
+            // centred run about the box's middle, not its left edge (where it
+            // used to start half its own width left of the box).
+            let anchor_x = match align {
+                TextAlign::Left => tx,
+                TextAlign::Center => tx + tw * 0.5,
+                TextAlign::Right => tx + tw,
+            };
+            canvas.text_spans_aligned_in(font, anchor_x, line_top, &spans, size, align);
         }
         "polyline" => {
             // "x0,y0;x1,y1;..." offsets from the rect's origin — the same
