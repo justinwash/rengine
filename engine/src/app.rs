@@ -965,6 +965,19 @@ impl Engine {
         self.renderer.create_texture(width, height, pixels)
     }
 
+    /// Many textures at once, each `(width, height, rgba)`, their mip chains
+    /// built in parallel (see [`Renderer::create_textures`]).
+    pub fn create_textures(&mut self, items: &[(u32, u32, &[u8])]) -> Vec<TextureId> {
+        self.renderer.create_textures(items)
+    }
+
+    /// Give textures created from now on a mip chain: hard pixels at their
+    /// own size and up, filtered when drawn smaller. Off by default; see
+    /// `Renderer::set_texture_mipmaps`. Call it before the art loads.
+    pub fn set_texture_mipmaps(&mut self, on: bool) {
+        self.renderer.set_texture_mipmaps(on);
+    }
+
     pub fn create_render_target(&mut self, width: u32, height: u32) -> RenderTarget {
         self.renderer.create_render_target(width, height)
     }

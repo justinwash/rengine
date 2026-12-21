@@ -1405,6 +1405,48 @@ impl Canvas {
         ]);
     }
 
+    /// A texture region drawn onto any four corners, given in canvas pixels
+    /// with their own texture coordinates: `[a, b, c, d]` round the quad, in
+    /// either winding. Two triangles, `a b c` and `a c d`.
+    ///
+    /// For art that bends along a path (a barrier, a grandstand round a
+    /// corner): a strip is cut into thin quads that share their edges, each
+    /// mapped to its slice of the tile, so neighbours meet without a gap or
+    /// an overlap. Each triangle maps its texture affinely, so a strongly
+    /// tapered quad shows a crease along its diagonal; keep the slices thin.
+    pub fn image_quad(
+        &mut self,
+        texture: TextureId,
+        corners: [(f32, f32); 4],
+        uvs: [[f32; 2]; 4],
+        color: Color,
+    ) {
+        self.set_texture(DrawTexture::Texture(texture.0));
+        let c = color.to_array();
+        let v = |i: usize| CanvasVertex {
+            position: screen_to_ndc(corners[i].0, corners[i].1, self.screen_size),
+            color: c,
+            uv: uvs[i],
+        };
+        self.verts.extend_from_slice(&[v(0), v(1), v(2), v(0), v(2), v(3)]);
+    }
+
+    /// Move every vertex drawn so far: each position (in normalised device
+    /// coordinates) times `scale`, plus `offset`.
+    ///
+    /// For drawing in one surface's coordinates onto a render target that is
+    /// a scaled copy of it: a game world drawn in screen pixels, squeezed onto
+    /// a target at the art's own resolution, then drawn back up to the screen
+    /// in whole art pixels. Clip rects are not moved; draw unclipped.
+    pub fn remap_ndc(&mut self, scale: f32, offset: [f32; 2]) {
+        for v in &mut self.verts {
+            v.position = [
+                v.position[0] * scale + offset[0],
+                v.position[1] * scale + offset[1],
+            ];
+        }
+    }
+
     pub fn image_region(
         &mut self,
         texture: TextureId,
