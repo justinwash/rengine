@@ -632,6 +632,8 @@ pub struct Engine {
     pub(crate) render_resolution: Option<(u32, u32)>,
     pub(crate) gamepads: GamepadSystem,
     pub(crate) hot_reload_enabled: bool,
+    /// When the files were last checked for changes.
+    reload_check: ReloadCheck,
     pub(crate) debug_ui: DebugUiState,
     pub(crate) actions: ActionMap,
     pub(crate) rng: RefCell<Rng>,
@@ -1332,7 +1334,7 @@ impl Engine {
     }
 
     pub fn reload_assets_if_changed(&mut self) {
-        if !self.hot_reload_enabled {
+        if !self.hot_reload_enabled || !self.reload_check.due() {
             return;
         }
 
@@ -1591,6 +1593,24 @@ impl NodeTarget {
         };
         let (sw, sh) = frame.screen_size();
         (x + w * 0.5 - sw as f32 * 0.5, sh as f32 * 0.5 - (y + h * 0.5))
+    }
+}
+
+/// Asks the disk about changed assets once a second, not once a frame. The
+/// check reads every loaded file's timestamp: 26 ms a frame on a game with a
+/// few hundred files, in every build with hot reload on.
+#[derive(Default)]
+struct ReloadCheck(Option<std::time::Instant>);
+
+impl ReloadCheck {
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+    fn due(&mut self) -> bool {
+        let due = self.0.is_none_or(|last| last.elapsed() >= Self::EVERY);
+        if due {
+            self.0 = Some(std::time::Instant::now());
+        }
+        due
     }
 }
 
@@ -1931,6 +1951,7 @@ pub fn run<G: Game>(config: EngineConfig) -> Result<(), Box<dyn std::error::Erro
         render_resolution: render_res,
         gamepads: GamepadSystem::new(gamepad_assign),
         hot_reload_enabled: config.hot_reload,
+        reload_check: ReloadCheck::default(),
         debug_ui: DebugUiState::new(config.show_debug_overlay).with_hotkeys(config.debug_hotkeys),
         actions: ActionMap::new(),
         rng: RefCell::new(Rng::from_time()),
@@ -2215,6 +2236,7 @@ where
         render_resolution: render_res,
         gamepads: GamepadSystem::new(gamepad_assign),
         hot_reload_enabled: config.hot_reload,
+        reload_check: ReloadCheck::default(),
         debug_ui: DebugUiState::new(config.show_debug_overlay).with_hotkeys(config.debug_hotkeys),
         actions: ActionMap::new(),
         rng: RefCell::new(Rng::from_time()),
@@ -2529,6 +2551,8 @@ pub struct Engine3D {
     render_resolution: Option<(u32, u32)>,
     mouse_captured: bool,
     hot_reload_enabled: bool,
+    /// When the files were last checked for changes.
+    reload_check: ReloadCheck,
     debug_ui: DebugUiState,
     actions: ActionMap,
     no_gamepad: crate::input::GamepadState,
@@ -3009,7 +3033,7 @@ impl Engine3D {
     }
 
     pub fn reload_assets_if_changed(&mut self) {
-        if !self.hot_reload_enabled {
+        if !self.hot_reload_enabled || !self.reload_check.due() {
             return;
         }
 
@@ -3153,6 +3177,7 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
         render_resolution: render_res,
         mouse_captured: false,
         hot_reload_enabled: config.hot_reload,
+        reload_check: ReloadCheck::default(),
         debug_ui: DebugUiState::new(config.show_debug_overlay).with_hotkeys(config.debug_hotkeys),
         actions: ActionMap::new(),
         no_gamepad: crate::input::GamepadState::new(),
@@ -3407,6 +3432,7 @@ where
         render_resolution: render_res,
         mouse_captured: false,
         hot_reload_enabled: config.hot_reload,
+        reload_check: ReloadCheck::default(),
         debug_ui: DebugUiState::new(config.show_debug_overlay).with_hotkeys(config.debug_hotkeys),
         actions: ActionMap::new(),
         no_gamepad: crate::input::GamepadState::new(),
