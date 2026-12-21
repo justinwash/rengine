@@ -1,6 +1,7 @@
 //! **Authoring tools**: the editing a level is made of, as engine pieces a game
 //! (or the editor) builds its own editors from. Drawing and reshaping a
-//! **path**, **painting** cells on a grid, **placing stamps** on it.
+//! **path**, **painting** cells on a grid, **placing stamps** on it, and
+//! **undoing** any of it ([`History`]).
 //!
 //! The tools own none of the data. Each takes the caller's own points, cells or
 //! stamps by `&mut`, applies one frame of [`Pointer`] input through a
@@ -13,11 +14,13 @@
 //! the pointer in whatever space the view maps to (canvas space, for
 //! [`Pointer::from_engine`]: centre origin, y up).
 
+mod history;
 mod paint;
 mod path;
 mod spline_tool;
 mod stamp;
 
+pub use history::History;
 pub use paint::{PaintEdit, PaintTool};
 pub use path::{PathEdit, PathHover, PathTool};
 pub use spline_tool::{SplineEdit, SplineHover, SplineTool, SplineToolOptions};
