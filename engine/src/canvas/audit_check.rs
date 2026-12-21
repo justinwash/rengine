@@ -41,7 +41,8 @@ const COLLIDE_GAP: f32 = 2.0;
 /// across a strip is narrower, by design.
 const STACK_MIN: f32 = 4.0;
 
-/// What a game draws over itself on purpose, by node name.
+/// What a game draws over itself on purpose, by node name. A name ending in
+/// `*` stands for every name that starts with the rest of it.
 #[derive(Clone, Debug, Default)]
 pub struct AuditRules {
     /// Drawn over whatever is there: modals, hover cards. One may cover
@@ -54,8 +55,20 @@ pub struct AuditRules {
     /// the track): a panel may sit over one.
     pub world_boxes: Vec<String>,
     /// Lines clipped by design, whose whole text the game shows another way
-    /// (a hover tooltip).
+    /// (a hover tooltip), or the rows of a scrolled list, which show in part
+    /// at its edges. A name covers the text under it too.
     pub clip_ok: Vec<String>,
+    /// Pictures: scenery, shadows, the layers of a car. One is never a box, so
+    /// it may run off the screen, sit under or over anything, and text may be
+    /// drawn on it. What covers what still counts it: opaque art hides text.
+    pub art: Vec<String>,
+    /// Boxes that hang over an edge on purpose, with all that is in them (a
+    /// hand of cards tucked under the bottom of the screen). They may leave the
+    /// screen and the box around them; what is inside must still fit them.
+    pub hanging: Vec<String>,
+    /// Piles of the same thing, each laid partly over the last (a fanned
+    /// hand): text on one may run beside or under the text on the next.
+    pub piles: Vec<String>,
 }
 
 /// One thing that does not fit. Rects are `[x, y, w, h]` in screen pixels.
@@ -266,13 +279,45 @@ impl<'a> Frame<'a> {
     }
 
     fn is(&self, list: &[String], name: &str) -> bool {
-        list.iter().any(|n| n == name)
+        list.iter().any(|n| match n.strip_suffix('*') {
+            Some(start) => name.starts_with(start),
+            None => n == name,
+        })
+    }
+
+    /// The nearest ancestor of a node on a list, if any.
+    fn nearest_in(&self, list: &[String], layer: usize, id: Option<u32>) -> Option<u32> {
+        if list.is_empty() {
+            return None;
+        }
+        self.ancestors(layer, id)
+            .into_iter()
+            .find(|&c| self.is(list, self.name(layer, c)))
+    }
+
+    /// Two runs of text on different members of the same pile.
+    fn across_a_pile(&self, a: &Text, b: &Text) -> bool {
+        a.layer == b.layer
+            && match (
+                self.nearest_in(&self.rules.piles, a.layer, a.node),
+                self.nearest_in(&self.rules.piles, b.layer, b.node),
+            ) {
+                (Some(x), Some(y)) => x != y,
+                _ => false,
+            }
     }
 
     fn in_popup(&self, layer: usize, id: Option<u32>) -> bool {
-        self.ancestors(layer, id)
-            .into_iter()
-            .any(|c| self.is(&self.rules.popups, self.name(layer, c)))
+        self.within(&self.rules.popups, layer, id)
+    }
+
+    /// Whether a node, or any ancestor of it, is on a list.
+    fn within(&self, list: &[String], layer: usize, id: Option<u32>) -> bool {
+        !list.is_empty()
+            && self
+                .ancestors(layer, id)
+                .into_iter()
+                .any(|c| self.is(list, self.name(layer, c)))
     }
 
     /// What shows of a painted box: its rect, cut to the clip it drew under.
@@ -286,10 +331,12 @@ impl<'a> Frame<'a> {
     }
 
     /// The node's rect, if its own fills cover it edge to edge: a background,
-    /// a border, a sprite panel. A layout slot paints nothing and is not a box.
+    /// a border, a sprite panel. A layout slot paints nothing and is not a box,
+    /// and nor is a picture (`AuditRules::art`).
     fn painted(&self, key: Key) -> Option<Rect> {
-        let rect = self.nodes.get(&key)?.rect?;
-        if rect[2] <= 2.0 || rect[3] <= 2.0 {
+        let node = self.nodes.get(&key)?;
+        let rect = node.rect?;
+        if rect[2] <= 2.0 || rect[3] <= 2.0 || self.is(&self.rules.art, node.name) {
             return None;
         }
         let fills = self.node_fills.get(&key)?;
@@ -370,13 +417,12 @@ impl<'a> Frame<'a> {
                 };
                 seen = v;
                 let (cut, side) = excursion(t.ink, clip);
-                let name = t.node.map_or("", |id| self.name(t.layer, id));
-                if cut > SLACK && !self.is(&self.rules.clip_ok, name) {
+                if cut > SLACK && !self.within(&self.rules.clip_ok, t.layer, t.node) {
                     out.push(finding("clipped", path.clone(), t.text, cut, Some(t.ink), Some(clip), String::new(), side.to_string()));
                 }
             }
             let (off, side) = excursion(seen, self.screen);
-            if off > SLACK {
+            if off > SLACK && !self.within(&self.rules.hanging, t.layer, t.node) {
                 out.push(finding("offscreen", path.clone(), t.text, off, Some(t.ink), None, String::new(), side.to_string()));
             }
             if let Some(id) = t.node {
@@ -411,6 +457,7 @@ impl<'a> Frame<'a> {
                             || b.node.is_none()
                             || self.in_popup(a.layer, a.node)
                             || self.in_popup(b.layer, b.node)
+                            || self.across_a_pile(a, b)
                             || self.occluded_between(*ia, lo, hi);
                         if !skip {
                             let (l, r) = if ia[0] <= ib[0] { (a, b) } else { (b, a) };
@@ -424,6 +471,7 @@ impl<'a> Frame<'a> {
                         if area < MIN_OVERLAP_AREA
                             || region[2].min(region[3]) < SLACK
                             || shadow
+                            || self.across_a_pile(a, b)
                             || self.occluded_between(region, lo, hi)
                         {
                             continue;
@@ -442,8 +490,9 @@ impl<'a> Frame<'a> {
             let Some(rect) = self.shown((*layer, *id)) else {
                 continue;
             };
+            let hangs = self.within(&self.rules.hanging, *layer, Some(*id));
             let (off, side) = excursion(rect, self.screen);
-            if off > SLACK {
+            if off > SLACK && !hangs {
                 out.push(finding("offscreen", self.path(*layer, Some(*id)), "", off, Some(rect), None, String::new(), side.to_string()));
             }
             if self.is_screen(rect) {
@@ -452,7 +501,10 @@ impl<'a> Frame<'a> {
             let parent = self.enclosing(*layer, *id, false);
             if let Some((pid, prect)) = parent {
                 let (spill, side) = excursion(rect, prect);
-                if spill > SLACK {
+                // Only the hanging box's own top may leave: a box inside one is
+                // held to it.
+                let top = hangs && !self.within(&self.rules.hanging, *layer, Some(pid));
+                if spill > SLACK && !top {
                     out.push(finding("box", self.path(*layer, Some(*id)), "", spill, Some(rect), Some(prect), self.path(*layer, Some(pid)), side.to_string()));
                 }
             }
@@ -470,7 +522,7 @@ impl<'a> Frame<'a> {
             let own = self.enclosing(t.layer, id, true).map(|b| b.0);
             let mine: HashSet<u32> = self.ancestors(t.layer, Some(id)).into_iter().collect();
             for &(box_id, rect) in boxes.get(&(t.layer, own)).into_iter().flatten() {
-                if mine.contains(&box_id) || self.is(&self.rules.popups, self.name(t.layer, box_id)) {
+                if mine.contains(&box_id) || self.in_popup(t.layer, Some(box_id)) {
                     continue;
                 }
                 let grown = [
@@ -519,8 +571,9 @@ impl<'a> Frame<'a> {
                     };
                     let sa = self.node_seq.get(&(*layer, a)).copied().unwrap_or(0);
                     let sb = self.node_seq.get(&(*layer, b)).copied().unwrap_or(0);
-                    let (top, under) = if sb > sa { (nb, na) } else { (na, nb) };
-                    if self.is(&self.rules.popups, top)
+                    let under = if sb > sa { na } else { nb };
+                    let top_id = if sb > sa { b } else { a };
+                    if self.in_popup(*layer, Some(top_id))
                         || self.is(&self.rules.world_boxes, under)
                         || self.occluded_between(hit, sa.min(sb), sa.max(sb))
                     {
@@ -580,6 +633,52 @@ mod tests {
         assert_eq!(kinds(&found), ["box"]);
         assert_eq!(found[0].path, "panel/button");
         assert!((found[0].amount - 20.0).abs() < 0.01, "{found:?}");
+    }
+
+    #[test]
+    fn a_picture_is_not_a_box() {
+        let mut c = canvas();
+        // A tile running off the left edge, and a panel over it.
+        let tile = c.audit_open_node("tree_tile_3", "rect");
+        c.rect(-120.0, -20.0, 60.0, 40.0, Color::WHITE);
+        c.audit_node_rect(tile, Some((-120.0, -20.0, 60.0, 40.0)), false);
+        c.audit_close_node(tile);
+        let panel = c.audit_open_node("panel", "rect");
+        c.rect(-80.0, -10.0, 60.0, 20.0, Color::WHITE);
+        c.audit_node_rect(panel, Some((-80.0, -10.0, 60.0, 20.0)), false);
+        c.audit_close_node(panel);
+        let canvases = std::slice::from_ref(&c);
+        let plain = audit_findings((200, 100), canvases, &AuditRules::default());
+        assert_eq!(kinds(&plain), ["offscreen", "stacked"]);
+        let rules = AuditRules {
+            art: vec!["tree_*".to_string()],
+            ..AuditRules::default()
+        };
+        assert!(audit_findings((200, 100), canvases, &rules).is_empty());
+    }
+
+    #[test]
+    fn a_hanging_box_may_leave_the_screen_but_holds_its_own() {
+        let mut c = canvas();
+        let strip = c.audit_open_node("strip", "rect");
+        c.rect(-90.0, -50.0, 180.0, 40.0, Color::WHITE);
+        c.audit_node_rect(strip, Some((-90.0, -50.0, 180.0, 40.0)), false);
+        let card = c.audit_open_node("card", "rect");
+        c.rect(-20.0, -70.0, 40.0, 50.0, Color::WHITE);
+        c.audit_node_rect(card, Some((-20.0, -70.0, 40.0, 50.0)), false);
+        let badge = c.audit_open_node("badge", "rect");
+        c.rect(10.0, -40.0, 30.0, 10.0, Color::WHITE);
+        c.audit_node_rect(badge, Some((10.0, -40.0, 30.0, 10.0)), false);
+        c.audit_close_node(badge);
+        c.audit_close_node(card);
+        c.audit_close_node(strip);
+        let rules = AuditRules {
+            hanging: vec!["card".to_string()],
+            ..AuditRules::default()
+        };
+        let found = audit_findings((200, 100), std::slice::from_ref(&c), &rules);
+        assert_eq!(kinds(&found), ["box"]);
+        assert_eq!(found[0].path, "strip/card/badge");
     }
 
     #[test]
