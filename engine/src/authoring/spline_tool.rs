@@ -146,8 +146,8 @@ impl SplineTool {
     }
 
     /// What the pointer at screen `pos` is over, within `reach` screen units:
-    /// the selected anchor's handles first, then anchors, value ticks, markers
-    /// and the curve.
+    /// the selected anchor's handles first, then the nearest anchor, value tick
+    /// or marker, then the curve.
     pub fn hit(
         &self,
         view: &dyn View2D,
@@ -169,23 +169,28 @@ impl SplineTool {
                 return Some(SplineHover::HandleIn(i));
             }
         }
-        let closest = |items: &mut dyn Iterator<Item = (usize, f32)>| {
-            items.filter(|(_, dd)| *dd <= reach).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+        // Anchors, value ticks and markers all sit on or by the line: the
+        // nearest one within reach wins, so a marker on top of an anchor can
+        // still be taken.
+        let mut best: Option<(SplineHover, f32)> = None;
+        let mut offer = |hover: SplineHover, dist: f32| {
+            if dist <= reach && best.is_none_or(|(_, b)| dist < b) {
+                best = Some((hover, dist));
+            }
         };
-        if let Some(i) = closest(&mut spline.anchors.iter().enumerate().map(|(i, a)| (i, near(a.pos)))) {
-            return Some(SplineHover::Anchor(i));
+        for (i, a) in spline.anchors.iter().enumerate() {
+            offer(SplineHover::Anchor(i), near(a.pos));
         }
-        if opts.value_default.is_some() {
-            let ticks = (0..spline.len()).filter_map(|i| {
-                let (l, r, _) = value_ticks(spline, i, opts)?;
-                Some((i, near(l).min(near(r))))
-            });
-            if let Some(i) = closest(&mut ticks.collect::<Vec<_>>().into_iter()) {
-                return Some(SplineHover::Value(i));
+        for i in 0..spline.len() {
+            if let Some((l, r, _)) = value_ticks(spline, i, opts) {
+                offer(SplineHover::Value(i), near(l).min(near(r)));
             }
         }
-        if let Some(m) = closest(&mut markers.iter().enumerate().map(|(m, u)| (m, near(path.at_param(*u).pos)))) {
-            return Some(SplineHover::Marker(m));
+        for (m, u) in markers.iter().enumerate() {
+            offer(SplineHover::Marker(m), near(path.at_param(*u).pos));
+        }
+        if let Some((hover, _)) = best {
+            return Some(hover);
         }
         if spline.segment_count() > 0 {
             let on = path.nearest(d(view.to_world(pos)));
@@ -388,11 +393,15 @@ impl SplineTool {
                 let color = if self.hover == Some(SplineHover::Value(i)) || self.drag == Some(Drag::Value(i)) {
                     style.hover
                 } else {
-                    style.line
+                    style.handle
                 };
-                let along = f(normal.perp()) * style.handle_px;
+                // Short bars along the path at each edge, on a dark backing so
+                // they read on any ground.
+                let along = view.to_screen(f(spline.anchors[i].pos + normal.perp())) - scr(spline.anchors[i].pos);
+                let along = if along.length() > 0.0 { along.normalize() * style.handle_px } else { Vec2::ZERO };
                 for end in [l, r] {
                     let s = scr(end);
+                    canvas.line(s.x - along.x, s.y - along.y, s.x + along.x, s.y + along.y, style.thickness + 3.0, dark);
                     canvas.line(s.x - along.x, s.y - along.y, s.x + along.x, s.y + along.y, style.thickness + 1.0, color);
                 }
             }
