@@ -453,6 +453,10 @@ pub struct SceneWorld2D {
     /// order, each with the rect it was drawn at cut to the clip it was drawn
     /// under. What [`click_target_at`](Self::click_target_at) reads.
     drawn_clicks: std::cell::RefCell<Vec<(NodeHandle2D, Rect)>>,
+    /// The instance scopes merged so far in the draw in progress, by node and
+    /// the ambient map they were merged onto; `None` outside a draw. See
+    /// [`scoped_bindings`](Self::scoped_bindings).
+    scope_cache: std::cell::RefCell<Option<HashMap<(NodeHandle2D, usize), std::rc::Rc<Bindings>>>>,
     /// The textures a node may name at draw time through `ui_sprite`, by
     /// alias ([`set_sprite_aliases`](Self::set_sprite_aliases)). Empty by
     /// default, which leaves every node drawing its own compiled sprite.
@@ -1704,6 +1708,7 @@ impl SceneWorld2D {
     /// (E2 data binding) — e.g. `ui_text: "P{pos}  {name}"`. Empty bindings
     /// behave exactly like `draw_at`.
     pub fn draw_at_with_bindings(&self, frame: &mut Frame, time: f32, bindings: &Bindings) {
+        let _scopes = ScopeCacheOpen::new(&self.scope_cache);
         self.text_scale.set(Some(frame.canvas(0).text_scale()));
         let (sw, sh) = frame.canvas(0).screen_size();
         let screen = (-(sw as f32) / 2.0, -(sh as f32) / 2.0, sw as f32, sh as f32);
@@ -1863,8 +1868,8 @@ impl SceneWorld2D {
             let merged;
             let child_bindings = match &c.instance_bindings {
                 Some(scope) => {
-                    merged = merge_bindings(bindings, scope);
-                    &merged
+                    merged = self.scoped_bindings(child, bindings, scope);
+                    &*merged
                 }
                 None => bindings,
             };
@@ -2037,8 +2042,8 @@ impl SceneWorld2D {
             let merged;
             let child_bindings = match &child_node.instance_bindings {
                 Some(scope) => {
-                    merged = merge_bindings(bindings, scope);
-                    &merged
+                    merged = self.scoped_bindings(child, bindings, scope);
+                    &*merged
                 }
                 None => bindings,
             };
@@ -2434,8 +2439,8 @@ impl SceneWorld2D {
         let merged_bindings;
         let effective_bindings = match &node.instance_bindings {
             Some(scope) => {
-                merged_bindings = merge_bindings(bindings, scope);
-                &merged_bindings
+                merged_bindings = self.scoped_bindings(handle, bindings, scope);
+                &*merged_bindings
             }
             None => bindings,
         };
@@ -2563,6 +2568,7 @@ impl SceneWorld2D {
         time: f32,
         bindings: &Bindings,
     ) {
+        let _scopes = ScopeCacheOpen::new(&self.scope_cache);
         self.text_scale.set(Some(canvas.text_scale()));
         self.drawn_clicks.borrow_mut().clear();
         let roots = self.roots.clone();
@@ -2604,8 +2610,8 @@ impl SceneWorld2D {
         let merged;
         let effective_bindings: &Bindings = match &node.instance_bindings {
             Some(scope) => {
-                merged = merge_bindings(bindings, scope);
-                &merged
+                merged = self.scoped_bindings(handle, bindings, scope);
+                &*merged
             }
             None => bindings,
         };
@@ -2645,8 +2651,8 @@ impl SceneWorld2D {
             let merged;
             let child_bindings: &Bindings = match &c.instance_bindings {
                 Some(scope) => {
-                    merged = merge_bindings(effective_bindings, scope);
-                    &merged
+                    merged = self.scoped_bindings(child, effective_bindings, scope);
+                    &*merged
                 }
                 None => effective_bindings,
             };
@@ -2708,8 +2714,8 @@ impl SceneWorld2D {
             let merged;
             let child_bindings: &Bindings = match &c.instance_bindings {
                 Some(scope) => {
-                    merged = merge_bindings(effective_bindings, scope);
-                    &merged
+                    merged = self.scoped_bindings(child, effective_bindings, scope);
+                    &*merged
                 }
                 None => effective_bindings,
             };
@@ -2862,8 +2868,8 @@ impl SceneWorld2D {
         let merged_bindings;
         let effective_bindings = match &node.instance_bindings {
             Some(scope) => {
-                merged_bindings = merge_bindings(bindings, scope);
-                &merged_bindings
+                merged_bindings = self.scoped_bindings(handle, bindings, scope);
+                &*merged_bindings
             }
             None => bindings,
         };
@@ -3371,6 +3377,70 @@ fn apply_cross_align(slot: Rect, vertical: bool, align: CrossAlign, extent: f32)
 /// item's own fields win on key collision, so `ui_text: "{name}"` inside a
 /// repeated row resolves to that row's name even if an outer scope happens
 /// to define the same key for something else.
+impl SceneWorld2D {
+    /// `ambient` with `handle`'s instance `scope` laid over it: what the node
+    /// and everything under it resolves `{key}` against.
+    ///
+    /// Merged once per draw and shared. A draw visits an instanced node
+    /// several times (the measure pass for itself, again as its parent's
+    /// child, the draw), and each visit copied the whole ambient map, a
+    /// hundred-odd strings, to lay a handful over it: on Formula R's race
+    /// screen that was a quarter of the frame's CPU (measured 2026-12-22).
+    /// The tree and the ambient maps hold still for the length of a draw, so
+    /// one merge per node and ambient map is the same answer.
+    ///
+    /// Keyed by the ambient map's address. Within a draw every ambient map is
+    /// either the caller's (alive for the whole call) or a merge held in this
+    /// cache (alive until the draw ends), so no address is reused while the
+    /// cache can see it. Outside a draw, nothing is cached.
+    fn scoped_bindings(
+        &self,
+        handle: NodeHandle2D,
+        ambient: &Bindings,
+        scope: &Bindings,
+    ) -> std::rc::Rc<Bindings> {
+        let key = (handle, ambient as *const Bindings as usize);
+        if let Some(hit) = self.scope_cache.borrow().as_ref().and_then(|c| c.get(&key)) {
+            return hit.clone();
+        }
+        let merged = std::rc::Rc::new(merge_bindings(ambient, scope));
+        if let Some(cache) = self.scope_cache.borrow_mut().as_mut() {
+            cache.insert(key, merged.clone());
+        }
+        merged
+    }
+}
+
+/// Opens [`SceneWorld2D::scoped_bindings`]'s cache for one draw, and empties
+/// and closes it when the draw returns. A draw inside a draw leaves the outer
+/// one's cache to it.
+struct ScopeCacheOpen<'a> {
+    cache: &'a std::cell::RefCell<Option<HashMap<(NodeHandle2D, usize), std::rc::Rc<Bindings>>>>,
+    owner: bool,
+}
+
+impl<'a> ScopeCacheOpen<'a> {
+    fn new(
+        cache: &'a std::cell::RefCell<Option<HashMap<(NodeHandle2D, usize), std::rc::Rc<Bindings>>>>,
+    ) -> Self {
+        let mut slot = cache.borrow_mut();
+        let owner = slot.is_none();
+        if owner {
+            *slot = Some(HashMap::new());
+        }
+        drop(slot);
+        Self { cache, owner }
+    }
+}
+
+impl Drop for ScopeCacheOpen<'_> {
+    fn drop(&mut self) {
+        if self.owner {
+            *self.cache.borrow_mut() = None;
+        }
+    }
+}
+
 fn merge_bindings(ambient: &Bindings, item: &Bindings) -> Bindings {
     let mut merged = ambient.clone();
     merged.extend(item.iter().map(|(k, v)| (k.clone(), v.clone())));
