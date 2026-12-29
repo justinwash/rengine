@@ -49,6 +49,7 @@ pub(crate) struct InspectorFormState {
     pub(crate) node_position_y: String,
     pub(crate) node_size_width: String,
     pub(crate) node_size_height: String,
+    pub(crate) transform3d: Option<[String; 9]>,
     pub(crate) script_path: String,
     /// Script choices from the project manifest: (path, display name).
     pub(crate) script_options: Vec<(String, String)>,
@@ -105,6 +106,10 @@ impl InspectorFormState {
                 self.node_position_y = format!("{:.0}", node.position[1]);
                 self.node_size_width = format!("{:.0}", node.size[0]);
                 self.node_size_height = format!("{:.0}", node.size[1]);
+                self.transform3d = node.transform3d.map(|transform| {
+                    let rows = [transform.position, transform.rotation, transform.size];
+                    std::array::from_fn(|index| tidy(rows[index / 3][index % 3]).to_string())
+                });
                 self.script_path = node.script_path.clone();
                 self.script_params = build_script_params(
                     editor.script_manifest.as_ref(),
@@ -147,6 +152,7 @@ impl InspectorFormState {
         self.node_position_y.clear();
         self.node_size_width.clear();
         self.node_size_height.clear();
+        self.transform3d = None;
         self.script_path.clear();
         self.runtime_prefab.clear();
         self.sprite_texture_path.clear();
@@ -391,7 +397,9 @@ impl RengineNativeEditor {
             self.open_kind_menu(
                 Vec2::new(
                     inner.right()
-                        - popup_menu_width(NODE_KIND_OPTIONS.iter().map(|kind| kind.label())),
+                        - popup_menu_width(
+                            self.node_kind_options().iter().map(|kind| kind.label()),
+                        ),
                     inner.top() - 264.0,
                 ),
                 node_id,
@@ -400,7 +408,8 @@ impl RengineNativeEditor {
 
         if let Some(node_id) = child_menu_request {
             let inner = layout.inspector.inset(PANEL_PADDING);
-            let labels: Vec<String> = NODE_KIND_OPTIONS
+            let labels: Vec<String> = self
+                .node_kind_options()
                 .iter()
                 .map(|kind| format!("Add Child {}", kind.label()))
                 .collect();
@@ -734,22 +743,40 @@ impl RengineNativeEditor {
             ui.label("Node Name", 11.0, Color::from_rgba8(148, 162, 180, 255));
             ui.text_input(INSPECTOR_NODE_NAME_ID, &state.node_name, "Node name");
             ui.checkbox(INSPECTOR_NODE_VISIBLE_ID, "Visible", state.node_visible);
-            ui.label("Position", 11.0, Color::from_rgba8(148, 162, 180, 255));
-            ui.row(2);
-            ui.text_input(INSPECTOR_NODE_POSITION_X_ID, &state.node_position_x, "x");
-            ui.text_input(INSPECTOR_NODE_POSITION_Y_ID, &state.node_position_y, "y");
-            ui.label("Size", 11.0, Color::from_rgba8(148, 162, 180, 255));
-            ui.row(2);
-            ui.text_input(
-                INSPECTOR_NODE_SIZE_WIDTH_ID,
-                &state.node_size_width,
-                "width",
-            );
-            ui.text_input(
-                INSPECTOR_NODE_SIZE_HEIGHT_ID,
-                &state.node_size_height,
-                "height",
-            );
+            if let Some(fields) = &state.transform3d {
+                for (row, title) in ["Position (m)", "Rotation (degrees)", "Size (m)"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    ui.label(title, 11.0, Color::from_rgba8(148, 162, 180, 255));
+                    ui.row(3);
+                    for (column, axis) in ["x", "y", "z"].into_iter().enumerate() {
+                        let index = row * 3 + column;
+                        ui.text_input(
+                            INSPECTOR_TRANSFORM_3D_BASE_ID + index,
+                            &fields[index],
+                            axis,
+                        );
+                    }
+                }
+            } else {
+                ui.label("Position", 11.0, Color::from_rgba8(148, 162, 180, 255));
+                ui.row(2);
+                ui.text_input(INSPECTOR_NODE_POSITION_X_ID, &state.node_position_x, "x");
+                ui.text_input(INSPECTOR_NODE_POSITION_Y_ID, &state.node_position_y, "y");
+                ui.label("Size", 11.0, Color::from_rgba8(148, 162, 180, 255));
+                ui.row(2);
+                ui.text_input(
+                    INSPECTOR_NODE_SIZE_WIDTH_ID,
+                    &state.node_size_width,
+                    "width",
+                );
+                ui.text_input(
+                    INSPECTOR_NODE_SIZE_HEIGHT_ID,
+                    &state.node_size_height,
+                    "height",
+                );
+            }
             ui.label("Script Path", 11.0, Color::from_rgba8(148, 162, 180, 255));
             ui.text_input(
                 INSPECTOR_NODE_SCRIPT_ID,
@@ -1059,6 +1086,35 @@ impl RengineNativeEditor {
                         if node.visible != state.node_visible {
                             node.visible = state.node_visible;
                             changed = true;
+                        }
+                    }
+
+                    if let (Some(fields), Some(transform)) =
+                        (state.transform3d.as_mut(), node.transform3d.as_mut())
+                    {
+                        for (index, field) in fields.iter_mut().enumerate() {
+                            let Some(text) =
+                                response.text_for(INSPECTOR_TRANSFORM_3D_BASE_ID + index)
+                            else {
+                                continue;
+                            };
+                            *field = text.to_string();
+                            let (row, column) = (index / 3, index % 3);
+                            let value = match parse_editor_float(field) {
+                                Some(value) if value.is_finite() && (row < 2 || value > 0.0) => {
+                                    value
+                                }
+                                _ => continue,
+                            };
+                            let slot = match row {
+                                0 => &mut transform.position[column],
+                                1 => &mut transform.rotation[column],
+                                _ => &mut transform.size[column],
+                            };
+                            if *slot != value {
+                                *slot = value;
+                                changed = true;
+                            }
                         }
                     }
 
@@ -1824,6 +1880,9 @@ fn inspector_form_widget_count(
 
     if let Some(kind) = state.selected_node_kind {
         count += 18;
+        if state.transform3d.is_some() {
+            count += 6;
+        }
 
         // Script picker buttons (one per manifest script + a Clear button) and
         // two widgets (label + editor) per typed param row.
@@ -1890,7 +1949,8 @@ pub(crate) fn is_inspector_text_input(id: usize) -> bool {
             | INSPECTOR_BUTTON_BAR_HOVER_ID
             | INSPECTOR_CAMERA_VIEW_WIDTH_ID
             | INSPECTOR_CAMERA_VIEW_HEIGHT_ID
-    ) || (INSPECTOR_JSON_TEXT_INPUT_BASE_ID..INSPECTOR_JSON_SLIDER_BASE_ID).contains(&id)
+    ) || (INSPECTOR_TRANSFORM_3D_BASE_ID..INSPECTOR_TRANSFORM_3D_BASE_ID + 9).contains(&id)
+         || (INSPECTOR_JSON_TEXT_INPUT_BASE_ID..INSPECTOR_JSON_SLIDER_BASE_ID).contains(&id)
         || (INSPECTOR_SCRIPT_PARAM_TEXT_BASE_ID..INSPECTOR_SCRIPT_PARAM_CHECK_BASE_ID).contains(&id)
         || (INSPECTOR_CUSTOM_PROP_KEY_BASE_ID..INSPECTOR_CUSTOM_PROP_DELETE_BASE_ID).contains(&id)
 }

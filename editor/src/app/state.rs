@@ -187,6 +187,7 @@ pub(crate) struct SceneTab {
     /// user has zoomed, the fit must not silently reclaim the view.
     pub(crate) viewport_zoom: Option<f32>,
     pub(crate) viewport_pan_drag: Option<ViewportPanDrag>,
+    pub(crate) camera3d: Option<Camera3D>,
     pub(crate) collapsed_nodes: HashSet<u64>,
     pub(crate) scene_json_cache: String,
     pub(crate) saved_scene_json: String,
@@ -220,6 +221,7 @@ impl SceneTab {
             viewport_pan: Vec2::ZERO,
             viewport_zoom: None,
             viewport_pan_drag: None,
+            camera3d: None,
             collapsed_nodes: HashSet::new(),
             saved_scene_json: scene_json_cache.clone(),
             scene_json_cache,
@@ -544,7 +546,7 @@ pub(crate) fn history_modifier_down(engine: &Engine) -> bool {
     input.is_key_down(KeyCode::ControlLeft) || input.is_key_down(KeyCode::ControlRight)
 }
 
-fn history_shift_down(engine: &Engine) -> bool {
+pub(crate) fn history_shift_down(engine: &Engine) -> bool {
     let input = engine.input();
     input.is_key_down(KeyCode::ShiftLeft) || input.is_key_down(KeyCode::ShiftRight)
 }
@@ -747,6 +749,11 @@ impl RengineNativeEditor {
         }
 
         if !self.active_scene_tab().has_selection() {
+            return;
+        }
+
+        if engine.input().is_key_pressed(KeyCode::Delete) {
+            self.delete_selected_nodes();
             return;
         }
 

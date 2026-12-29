@@ -4292,6 +4292,9 @@ impl Ui {
 
             i += 1;
         }
+        for _ in stack.iter().filter(|container| container.kind == 3) {
+            canvas.pop_clip();
+        }
 
         self.animation_runtime
             .borrow_mut()

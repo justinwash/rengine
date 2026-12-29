@@ -1,0 +1,14 @@
+[package]
+name = "rengine-feature-scene3d"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "rengine-feature-scene3d"
+path = "src/main.rs"
+
+[dependencies]
+rengine = { path = "../../../engine" }
+
+[dev-dependencies]
+image = "0.25"

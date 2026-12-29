@@ -13,6 +13,7 @@ pub use texture::TextureId;
 use crate::app::ScaleMode;
 use crate::assets::Color;
 use crate::canvas::{self, Canvas, DrawTexture, PixelGrid};
+use crate::renderer3d::{Frame3D, MeshId, Vertex3D, WorldRenderer, WorldView};
 use crate::text;
 use crate::text::FontAtlas;
 
@@ -52,6 +53,24 @@ struct TargetFrame {
     frame: Frame,
 }
 
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct WorldTarget {
+    id: usize,
+    texture: TextureId,
+}
+
+impl WorldTarget {
+    pub fn texture_id(&self) -> TextureId {
+        self.texture
+    }
+}
+
+struct WorldFrame {
+    target_id: usize,
+    texture: TextureId,
+    frame: Frame3D,
+}
+
 pub struct Frame {
     pub(crate) sprites: Vec<DrawParams>,
     pub camera: Camera2D,
@@ -59,6 +78,7 @@ pub struct Frame {
 
     pub(crate) canvases: Vec<Canvas>,
     render_targets: Vec<TargetFrame>,
+    world_targets: Vec<WorldFrame>,
     screen_size: (u32, u32),
     atlas: *const FontAtlas,
     /// Every loaded atlas, handed to each `Canvas` so `ui_font` (and any
@@ -77,6 +97,7 @@ impl Frame {
             clear_color: Color::BLACK,
             canvases: Vec::new(),
             render_targets: Vec::new(),
+            world_targets: Vec::new(),
             screen_size: (1, 1),
             atlas: std::ptr::null(),
             fonts: std::ptr::slice_from_raw_parts(std::ptr::null(), 0),
@@ -202,6 +223,7 @@ impl Frame {
         self.sprites.clear();
         self.canvases.clear();
         self.render_targets.clear();
+        self.world_targets.clear();
         self.clear_color = Color::BLACK;
         self.screen_size = screen_size;
         self.atlas = atlas as *const FontAtlas;
@@ -253,6 +275,22 @@ impl Frame {
             frame,
         });
         &mut self.render_targets.last_mut().unwrap().frame
+    }
+
+    pub fn world_target(&mut self, target: &WorldTarget, size: (u32, u32)) -> &mut Frame3D {
+        let index = self
+            .world_targets
+            .iter()
+            .position(|existing| existing.target_id == target.id)
+            .unwrap_or_else(|| {
+                self.world_targets.push(WorldFrame {
+                    target_id: target.id,
+                    texture: target.texture,
+                    frame: Frame3D::new((size.0.max(1), size.1.max(1)), self.atlas),
+                });
+                self.world_targets.len() - 1
+            });
+        &mut self.world_targets[index].frame
     }
 }
 
@@ -434,6 +472,8 @@ pub(crate) struct Renderer {
     mipmaps: bool,
     pub(crate) white_texture: TextureId,
     render_targets: Vec<TextureId>,
+    world: Option<WorldRenderer>,
+    world_views: Vec<Option<WorldView>>,
 
     canvas_pipeline: canvas::CanvasPipelines,
     canvas_vb: wgpu::Buffer,
@@ -785,6 +825,8 @@ impl Renderer {
             mipmaps: false,
             white_texture: TextureId(0),
             render_targets: Vec::new(),
+            world: None,
+            world_views: Vec::new(),
             canvas_pipeline,
             canvas_vb,
             canvas_vb_capacity,
@@ -1037,6 +1079,60 @@ impl Renderer {
         target.height = height;
     }
 
+    pub fn create_world_target(&mut self) -> WorldTarget {
+        let texture = TextureId(self.textures.len());
+        self.textures
+            .push(self.build_texture(1, 1, None, true, "world_target_texture"));
+        self.world_views.push(None);
+        WorldTarget {
+            id: self.world_views.len() - 1,
+            texture,
+        }
+    }
+
+    fn world_renderer(&mut self) -> &mut WorldRenderer {
+        let (device, format) = (&self.device, self.surface_config.format);
+        self.world
+            .get_or_insert_with(|| WorldRenderer::new(device, format))
+    }
+
+    pub fn create_mesh(&mut self, vertices: &[Vertex3D], indices: &[u32]) -> MeshId {
+        let device = self.device.clone();
+        self.world_renderer()
+            .create_mesh(&device, vertices, indices)
+    }
+
+    pub fn replace_mesh(&mut self, id: MeshId, vertices: &[Vertex3D], indices: &[u32]) {
+        let device = self.device.clone();
+        self.world_renderer()
+            .replace_mesh(&device, id, vertices, indices);
+    }
+
+    fn render_world_to_texture(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &WorldFrame,
+    ) {
+        self.world_renderer();
+        let world = self.world.as_ref().unwrap();
+        let (width, height) = target.frame.screen_size();
+        let view = self.world_views[target.target_id]
+            .get_or_insert_with(|| world.view(&self.device, 1, 1));
+        if view.resize(&self.device, width, height) {
+            self.textures[target.texture.0] =
+                self.build_texture(width, height, None, true, "world_target_texture");
+        }
+        let view = self.world_views[target.target_id].as_mut().unwrap();
+        world.encode(
+            &self.device,
+            &self.queue,
+            encoder,
+            view,
+            &target.frame,
+            &self.textures[target.texture.0].view,
+        );
+    }
+
     fn upload_frame_batches(
         &mut self,
         frame: &Frame,
@@ -1219,6 +1315,9 @@ impl Renderer {
         frame: &mut Frame,
         active_targets: &mut Vec<usize>,
     ) {
+        for target in &frame.world_targets {
+            self.render_world_to_texture(encoder, target);
+        }
         for target_frame in &mut frame.render_targets {
             self.render_frame_to_texture(
                 encoder,

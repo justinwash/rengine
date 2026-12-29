@@ -1,5 +1,6 @@
 pub mod camera;
 pub mod mesh;
+mod world;
 
 pub use camera::Camera3D;
 pub use mesh::{cube_mesh, floor_quad, wall_quad, MeshId, Vertex3D};
@@ -11,6 +12,7 @@ use crate::renderer::{read_back_texture, CapturedFrame, TextureId};
 use crate::text::{self, FontAtlas};
 use glam::{Mat4, Quat, Vec3};
 use mesh::Vertex3D as V3;
+pub(crate) use world::{WorldRenderer, WorldView};
 
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
@@ -18,61 +20,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use winit::window::Window;
 
-const INITIAL_VERTICES: usize = 4096;
-const INITIAL_INDICES: usize = 8192;
-const INITIAL_INSTANCES: usize = 256;
-
-#[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-struct Instance {
-    model: [[f32; 4]; 4],
-    rotation: [f32; 4],
-}
-
-impl Instance {
-    fn new(model: Mat4, rotation: Quat) -> Self {
-        Self {
-            model: model.to_cols_array_2d(),
-            rotation: rotation.to_array(),
-        }
-    }
-
-    fn desc() -> wgpu::VertexBufferLayout<'static> {
-        const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
-            3 => Float32x4,
-            4 => Float32x4,
-            5 => Float32x4,
-            6 => Float32x4,
-            7 => Float32x4,
-        ];
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &ATTRIBUTES,
-        }
-    }
-}
-
-struct Batch {
-    mesh: usize,
-    instances: std::ops::Range<u32>,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-struct Uniforms {
-    view_proj: [[f32; 4]; 4],
-    light_dir: [f32; 4],
-    light_color: [f32; 4],
-    ambient: [f32; 4],
-}
-
 #[derive(Debug, Clone)]
 pub struct DrawCmd3D {
     pub mesh: MeshId,
     pub position: Vec3,
     pub rotation: Quat,
     pub scale: Vec3,
+    pub tint: Color,
 }
 
 impl DrawCmd3D {
@@ -82,6 +36,7 @@ impl DrawCmd3D {
             position,
             rotation: Quat::IDENTITY,
             scale: Vec3::ONE,
+            tint: Color::WHITE,
         }
     }
 
@@ -92,6 +47,11 @@ impl DrawCmd3D {
 
     pub fn with_scale(mut self, scale: Vec3) -> Self {
         self.scale = scale;
+        self
+    }
+
+    pub fn with_tint(mut self, tint: Color) -> Self {
+        self.tint = tint;
         self
     }
 
@@ -204,38 +164,6 @@ impl Frame3D {
     }
 }
 
-struct GpuMesh {
-    vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
-    index_count: u32,
-}
-
-impl GpuMesh {
-    fn new(device: &wgpu::Device, vertices: &[V3], indices: &[u32]) -> Self {
-        let buffer = |label, contents: &[u8], usage| {
-            use wgpu::util::DeviceExt;
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents,
-                usage,
-            })
-        };
-        Self {
-            vertices: buffer(
-                "mesh_vertices_3d",
-                bytemuck::cast_slice(vertices),
-                wgpu::BufferUsages::VERTEX,
-            ),
-            indices: buffer(
-                "mesh_indices_3d",
-                bytemuck::cast_slice(indices),
-                wgpu::BufferUsages::INDEX,
-            ),
-            index_count: indices.len() as u32,
-        }
-    }
-}
-
 struct GpuTexture {
     _texture: wgpu::Texture,
     _view: wgpu::TextureView,
@@ -258,20 +186,12 @@ pub(crate) struct Renderer3D {
     device: wgpu::Device,
     queue: wgpu::Queue,
     surface_config: wgpu::SurfaceConfiguration,
-    pipeline: wgpu::RenderPipeline,
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
-    instance_buffer: wgpu::Buffer,
-    uniform_buffer: wgpu::Buffer,
-    uniform_bind_group: wgpu::BindGroup,
-    viewmodel_uniform_buffer: wgpu::Buffer,
-    viewmodel_uniform_bind_group: wgpu::BindGroup,
-    depth_view: wgpu::TextureView,
+    world: WorldRenderer,
+    view: WorldView,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     textures: Vec<GpuTexture>,
     sampler: wgpu::Sampler,
     pub(crate) white_texture: TextureId,
-    meshes: Vec<GpuMesh>,
 
     canvas_pipeline: canvas::CanvasPipelines,
     canvas_vb: wgpu::Buffer,
@@ -280,48 +200,6 @@ pub(crate) struct Renderer3D {
     font_bgl: wgpu::BindGroupLayout,
 
     offscreen: Option<OffscreenTarget>,
-}
-
-fn create_uniform_buffer(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: std::mem::size_of::<Uniforms>() as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
-}
-
-fn create_geometry_buffer(
-    device: &wgpu::Device,
-    label: &str,
-    size: u64,
-    usage: wgpu::BufferUsages,
-) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size,
-        usage: usage | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
-}
-
-fn frame_uniforms(frame: &Frame3D, view_proj: Mat4) -> Uniforms {
-    Uniforms {
-        view_proj: view_proj.to_cols_array_2d(),
-        light_dir: [frame.light_dir.x, frame.light_dir.y, frame.light_dir.z, 0.0],
-        light_color: [
-            frame.light_color.r,
-            frame.light_color.g,
-            frame.light_color.b,
-            frame.light_intensity,
-        ],
-        ambient: [
-            frame.ambient_color.r,
-            frame.ambient_color.g,
-            frame.ambient_color.b,
-            frame.ambient_intensity,
-        ],
-    }
 }
 
 impl Renderer3D {
@@ -340,50 +218,6 @@ impl Renderer3D {
                 prefer_dx12,
             )
             .await?;
-
-        let depth_view =
-            Self::create_depth_texture(&device, surface_config.width, surface_config.height);
-
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("mesh3d_shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("mesh3d.wgsl").into()),
-        });
-
-        let uniform_buffer = create_uniform_buffer(&device, "uniform_buffer_3d");
-        let viewmodel_uniform_buffer =
-            create_uniform_buffer(&device, "viewmodel_uniform_buffer_3d");
-
-        let uniform_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("uniform_bgl_3d"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("uniform_bg_3d"),
-            layout: &uniform_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
-        });
-
-        let viewmodel_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("viewmodel_uniform_bg_3d"),
-            layout: &uniform_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: viewmodel_uniform_buffer.as_entire_binding(),
-            }],
-        });
 
         let texture_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("texture_bgl_3d"),
@@ -417,76 +251,8 @@ impl Renderer3D {
             ..Default::default()
         });
 
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("mesh3d_pipeline_layout"),
-            bind_group_layouts: &[&uniform_bgl],
-            immediate_size: 0,
-        });
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh3d_pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[V3::desc(), Instance::desc()],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: 1,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let vertex_buffer = create_geometry_buffer(
-            &device,
-            "vertex_buffer_3d",
-            (INITIAL_VERTICES * std::mem::size_of::<V3>()) as u64,
-            wgpu::BufferUsages::VERTEX,
-        );
-
-        let index_buffer = create_geometry_buffer(
-            &device,
-            "index_buffer_3d",
-            (INITIAL_INDICES * std::mem::size_of::<u32>()) as u64,
-            wgpu::BufferUsages::INDEX,
-        );
-
-        let instance_buffer = create_geometry_buffer(
-            &device,
-            "instance_buffer_3d",
-            (INITIAL_INSTANCES * std::mem::size_of::<Instance>()) as u64,
-            wgpu::BufferUsages::VERTEX,
-        );
+        let world = WorldRenderer::new(&device, surface_format);
+        let view = world.view(&device, surface_config.width, surface_config.height);
 
         let device_lost = Arc::new(AtomicBool::new(false));
         let lost = device_lost.clone();
@@ -508,21 +274,13 @@ impl Renderer3D {
             device,
             queue,
             surface_config,
-            pipeline,
-            vertex_buffer,
-            index_buffer,
-            instance_buffer,
             device_lost,
-            uniform_buffer,
-            uniform_bind_group,
-            viewmodel_uniform_buffer,
-            viewmodel_uniform_bind_group,
-            depth_view,
+            world,
+            view,
             texture_bind_group_layout: texture_bgl,
             textures: Vec::new(),
             sampler,
             white_texture: TextureId(0),
-            meshes: Vec::new(),
             canvas_pipeline,
             canvas_vb,
             canvas_vb_capacity,
@@ -687,33 +445,13 @@ impl Renderer3D {
         };
     }
 
-    fn create_depth_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
-        let tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("depth_texture"),
-            size: wgpu::Extent3d {
-                width: width.max(1),
-                height: height.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        tex.create_view(&wgpu::TextureViewDescriptor::default())
-    }
-
     pub fn create_mesh(&mut self, vertices: Vec<V3>, indices: Vec<u32>) -> MeshId {
-        let id = MeshId(self.meshes.len());
-        self.meshes
-            .push(GpuMesh::new(&self.device, &vertices, &indices));
-        id
+        self.world.create_mesh(&self.device, &vertices, &indices)
     }
 
     pub fn replace_mesh(&mut self, id: MeshId, vertices: Vec<V3>, indices: Vec<u32>) {
-        self.meshes[id.0] = GpuMesh::new(&self.device, &vertices, &indices);
+        self.world
+            .replace_mesh(&self.device, id, &vertices, &indices);
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -722,7 +460,7 @@ impl Renderer3D {
             self.surface_config.height = height;
             self.surface.configure(&self.device, &self.surface_config);
             if self.offscreen.is_none() {
-                self.depth_view = Self::create_depth_texture(&self.device, width, height);
+                self.view.resize(&self.device, width, height);
             }
         }
     }
@@ -801,100 +539,18 @@ impl Renderer3D {
         frame: &mut Frame3D,
         output_view: &wgpu::TextureView,
     ) {
-        let aspect = match self.offscreen {
-            Some(ref ofs) => ofs.width as f32 / ofs.height as f32,
-            None => self.surface_config.width as f32 / self.surface_config.height as f32,
-        };
-
-        let mut instances = vec![Instance::new(Mat4::IDENTITY, Quat::IDENTITY)];
-        let world = self.batch(&frame.draws, Mat4::IDENTITY, &mut instances);
-        let camera_from_view = frame.viewmodel.camera.view_matrix().inverse();
-        let viewmodel = self.batch(&frame.viewmodel.draws, camera_from_view, &mut instances);
-        self.upload_stream(&frame.raw_verts, &frame.raw_idxs, &instances);
-        let raw_indices = frame.raw_idxs.len() as u32;
-
-        let uniforms = frame_uniforms(frame, frame.camera.view_projection(aspect));
-        self.queue
-            .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
-
         let mesh_target = match self.offscreen {
             Some(ref ofs) => &ofs.view,
             None => output_view,
         };
-
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("mesh3d_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: mesh_target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(frame.clear_color.to_wgpu()),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-            if raw_indices > 0 {
-                pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-                pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..raw_indices, 0, 0..1);
-            }
-            self.draw_batches(&mut pass, &world);
-        }
-
-        if !viewmodel.is_empty() {
-            let vm_uniforms = frame_uniforms(frame, frame.viewmodel.camera.view_projection(aspect));
-            self.queue.write_buffer(
-                &self.viewmodel_uniform_buffer,
-                0,
-                bytemuck::bytes_of(&vm_uniforms),
-            );
-
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("mesh3d_viewmodel_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: mesh_target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.viewmodel_uniform_bind_group, &[]);
-            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-            self.draw_batches(&mut pass, &viewmodel);
-        }
+        self.world.encode(
+            &self.device,
+            &self.queue,
+            encoder,
+            &mut self.view,
+            frame,
+            mesh_target,
+        );
 
         if let Some(ref ofs) = self.offscreen {
             let (vx, vy, vw, vh) = crate::renderer::blit_viewport(
@@ -977,7 +633,7 @@ impl Renderer3D {
     }
 
     pub fn init_offscreen(&mut self, width: u32, height: u32, scale_mode: ScaleMode) {
-        self.depth_view = Self::create_depth_texture(&self.device, width, height);
+        self.view.resize(&self.device, width, height);
 
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen_target_3d"),
@@ -1105,77 +761,6 @@ impl Renderer3D {
     pub fn set_scale_mode(&self, mode: ScaleMode) {
         if let Some(ref ofs) = self.offscreen {
             ofs.scale_mode.set(mode);
-        }
-    }
-
-    fn upload_stream(&mut self, vertices: &[V3], indices: &[u32], instances: &[Instance]) {
-        let streams: [(&mut wgpu::Buffer, &str, &[u8], wgpu::BufferUsages); 3] = [
-            (
-                &mut self.vertex_buffer,
-                "vertex_buffer_3d",
-                bytemuck::cast_slice(vertices),
-                wgpu::BufferUsages::VERTEX,
-            ),
-            (
-                &mut self.index_buffer,
-                "index_buffer_3d",
-                bytemuck::cast_slice(indices),
-                wgpu::BufferUsages::INDEX,
-            ),
-            (
-                &mut self.instance_buffer,
-                "instance_buffer_3d",
-                bytemuck::cast_slice(instances),
-                wgpu::BufferUsages::VERTEX,
-            ),
-        ];
-        for (buffer, label, bytes, usage) in streams {
-            if bytes.is_empty() {
-                continue;
-            }
-            let needed = bytes.len() as u64;
-            if needed > buffer.size() {
-                *buffer =
-                    create_geometry_buffer(&self.device, label, needed.next_power_of_two(), usage);
-            }
-            self.queue.write_buffer(buffer, 0, bytes);
-        }
-    }
-
-    fn batch(
-        &self,
-        draws: &[DrawCmd3D],
-        parent: Mat4,
-        instances: &mut Vec<Instance>,
-    ) -> Vec<Batch> {
-        let parent_rotation = Quat::from_mat4(&parent);
-        let mut batches: Vec<Batch> = Vec::new();
-        for cmd in draws {
-            if self.meshes[cmd.mesh.0].index_count == 0 {
-                continue;
-            }
-            let at = instances.len() as u32;
-            instances.push(Instance::new(
-                parent * cmd.transform_matrix(),
-                parent_rotation * cmd.rotation,
-            ));
-            match batches.last_mut() {
-                Some(last) if last.mesh == cmd.mesh.0 => last.instances.end = at + 1,
-                _ => batches.push(Batch {
-                    mesh: cmd.mesh.0,
-                    instances: at..at + 1,
-                }),
-            }
-        }
-        batches
-    }
-
-    fn draw_batches(&self, pass: &mut wgpu::RenderPass, batches: &[Batch]) {
-        for batch in batches {
-            let mesh = &self.meshes[batch.mesh];
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, batch.instances.clone());
         }
     }
 }

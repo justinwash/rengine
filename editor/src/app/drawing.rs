@@ -50,6 +50,10 @@ impl RengineNativeEditor {
         // self`-before-canvas constraint as the rebuild above.
         self.apply_animation_preview();
 
+        if self.scene_is_3d() {
+            self.render_world_3d(frame, layout.viewport);
+        }
+
         let canvas = frame.canvas(0);
 
         draw_panel(canvas, layout.top_bar, colors.top_bar_bg);
@@ -118,6 +122,11 @@ impl RengineNativeEditor {
     /// index-keyed check saw no change and kept previewing the empty scene,
     /// so an opened scene rendered as nothing but node boxes.
     fn rebuild_ui_preview_if_needed(&mut self, engine: &Engine) {
+        if self.scene_is_3d() {
+            self.ui_preview = None;
+            self.ui_preview_key = None;
+            return;
+        }
         // Texture loading is async, so the pack is built first and its
         // resolved-alias count joins the key: the first build after a scene
         // opens usually resolves nothing, and without this the preview would
@@ -693,14 +702,18 @@ impl RengineNativeEditor {
                 if selection_count > 1 {
                     lines.push(format!("{} nodes selected", selection_count));
                 }
-                lines.push(format!(
+                lines.push(if node.transform3d.is_some() {
+                    node.kind.label().to_string()
+                } else {
+                    format!(
                     "{}   pos {:.0}, {:.0}   size {:.0} x {:.0}",
                     node.kind.label(),
                     node.position[0],
                     node.position[1],
                     node.size[0],
                     node.size[1]
-                ));
+                )
+                });
 
                 for (index, line) in lines.iter().enumerate() {
                     canvas.text(
@@ -969,6 +982,10 @@ impl RengineNativeEditor {
     }
 
     fn draw_viewport(&self, engine: &Engine, canvas: &mut Canvas, viewport: PanelRect) {
+        if self.scene_is_3d() {
+            self.draw_viewport_3d(engine, canvas, viewport);
+            return;
+        }
         let pan = self.active_scene_tab().viewport_pan;
         let zoom = self.viewport_zoom(viewport);
         let selection_bounds = scene_nodes_bounds(
@@ -1461,6 +1478,7 @@ impl RengineNativeEditor {
         let window_rect = editor_window_rect(engine);
         let rect = popup_menu_rect(
             menu,
+            labels.len(),
             popup_menu_width(labels.iter().map(String::as_str)),
             window_rect,
         );
@@ -2222,7 +2240,12 @@ fn node_fill_color(kind: SceneNodeKind) -> Color {
         // Interactive types read warm, structural ones cool, so the
         // hierarchy's shape is legible at a glance.
         SceneNodeKind::Button => Color::from_rgba8(150, 116, 62, 255),
-        SceneNodeKind::Action => Color::from_rgba8(132, 96, 108, 255),
+        SceneNodeKind::Action
+        | SceneNodeKind::Block3d
+        | SceneNodeKind::Spawn3d
+        | SceneNodeKind::Volume3d
+        | SceneNodeKind::Light3d
+        | SceneNodeKind::Camera3d => Color::from_rgba8(132, 96, 108, 255),
         SceneNodeKind::Label => Color::from_rgba8(88, 126, 118, 255),
         SceneNodeKind::Panel => Color::from_rgba8(70, 96, 118, 255),
         SceneNodeKind::Layout => Color::from_rgba8(74, 84, 96, 255),
@@ -2247,6 +2270,7 @@ mod tests {
             script_path: String::new(),
             runtime_prefab: String::new(),
             asset_alias: String::new(),
+            transform3d: None,
             properties: std::collections::HashMap::new(),
         }
     }

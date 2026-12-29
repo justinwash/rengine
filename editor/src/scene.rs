@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub use rengine::EditorSceneNodeKind as SceneNodeKind;
 pub use rengine::EditorSceneNode as SceneNode;
 pub use rengine::SceneAnimClip;
+use rengine::{EditorTransform3D, Quat, SceneWorld3D};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SceneViewSettings {
@@ -44,6 +45,11 @@ impl SceneNodeKindExt for SceneNodeKind {
             Self::List => "List",
             Self::Shape => "Shape",
             Self::Action => "Action",
+            Self::Block3d => "Block3D",
+            Self::Spawn3d => "Spawn3D",
+            Self::Volume3d => "Volume3D",
+            Self::Light3d => "Light3D",
+            Self::Camera3d => "Camera3D",
         }
     }
 
@@ -63,6 +69,11 @@ impl SceneNodeKindExt for SceneNodeKind {
             Self::List => "LST",
             Self::Shape => "SHP",
             Self::Action => "ACT",
+            Self::Block3d => "BLK",
+            Self::Spawn3d => "SPN",
+            Self::Volume3d => "VOL",
+            Self::Light3d => "SUN",
+            Self::Camera3d => "CAM",
         }
     }
 
@@ -81,7 +92,12 @@ impl SceneNodeKindExt for SceneNodeKind {
             Self::Layout => [220.0, 136.0],
             Self::List => [220.0, 136.0],
             Self::Shape => [120.0, 24.0],
-            Self::Action => [88.0, 56.0],
+            Self::Action
+            | Self::Block3d
+            | Self::Spawn3d
+            | Self::Volume3d
+            | Self::Light3d
+            | Self::Camera3d => [88.0, 56.0],
         }
     }
 
@@ -94,6 +110,34 @@ impl SceneNodeKindExt for SceneNodeKind {
 pub enum SceneNodeReorderDirection {
     Up,
     Down,
+}
+
+pub fn default_transform3d(kind: SceneNodeKind) -> EditorTransform3D {
+    let (size, rotation) = match kind {
+        SceneNodeKind::Block3d => ([2.0, 1.0, 2.0], [0.0; 3]),
+        SceneNodeKind::Volume3d => ([4.0, 3.0, 4.0], [0.0; 3]),
+        SceneNodeKind::Spawn3d => ([0.8, 1.8, 0.8], [0.0; 3]),
+        SceneNodeKind::Light3d => ([1.0; 3], [-50.0, 30.0, 0.0]),
+        _ => ([1.0; 3], [0.0; 3]),
+    };
+    EditorTransform3D {
+        size,
+        rotation,
+        ..Default::default()
+    }
+}
+
+fn default_properties(kind: SceneNodeKind) -> HashMap<String, String> {
+    let pairs: &[(&str, &str)] = match kind {
+        SceneNodeKind::Block3d => &[("color", "168,160,148")],
+        SceneNodeKind::Light3d => &[("color", "255,255,255"), ("energy", "0.8"), ("ambient", "0.3")],
+        SceneNodeKind::Camera3d => &[("fov", "60")],
+        _ => &[],
+    };
+    pairs
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
 }
 
 fn new_scene_node(id: u64, kind: SceneNodeKind, parent: Option<u64>, sibling_index: usize) -> SceneNode {
@@ -115,7 +159,8 @@ fn new_scene_node(id: u64, kind: SceneNodeKind, parent: Option<u64>, sibling_ind
         script_path: String::new(),
         runtime_prefab: String::new(),
         asset_alias: String::new(),
-        properties: HashMap::new(),
+        transform3d: kind.is_3d().then(|| default_transform3d(kind)),
+        properties: default_properties(kind),
     }
 }
 
@@ -160,9 +205,61 @@ impl SceneDocument {
             .filter(|node| node.parent == parent)
             .count();
         let id = self.alloc_unique_id();
-        self.nodes
-            .push(new_scene_node(id, kind, parent, sibling_index));
+        let mut node = new_scene_node(id, kind, parent, sibling_index);
+        if self.is_3d() && node.transform3d.is_none() {
+            node.transform3d = Some(default_transform3d(kind));
+        }
+        if self.is_3d() || kind.is_3d() {
+            let of_kind = self.nodes.iter().filter(|other| other.kind == kind);
+            node.name = format!("{} {}", kind.label(), of_kind.count() + 1);
+        }
+        self.nodes.push(node);
         id
+    }
+
+    pub fn is_3d(&self) -> bool {
+        self.nodes.iter().any(|node| node.transform3d.is_some())
+    }
+
+    pub fn parent_rotation(&self, node_id: u64) -> Quat {
+        let mut turn = Quat::IDENTITY;
+        let mut seen = HashSet::from([node_id]);
+        let mut above = self.node(node_id).and_then(|node| node.parent);
+        while let Some(parent) = above.and_then(|id| self.node(id)) {
+            if !seen.insert(parent.id) {
+                break;
+            }
+            turn = parent.transform3d.unwrap_or_default().orientation() * turn;
+            above = parent.parent;
+        }
+        turn
+    }
+
+    fn keep_world_pose(&mut self, before: &SceneWorld3D, node_id: u64) {
+        let Some(was) = before.node(node_id) else {
+            return;
+        };
+        let after = SceneWorld3D::from_nodes(&self.nodes);
+        let turn = self.parent_rotation(node_id).inverse();
+        let Some(local) = self
+            .node(node_id)
+            .and_then(|node| node.transform3d)
+        else {
+            return;
+        };
+        let now = after.node(node_id).unwrap_or(was);
+        let rotation = turn * was.rotation;
+        let position = turn * (was.position - now.position) + rengine::Vec3::from(local.position);
+        if let Some(transform) = self
+            .node_mut(node_id)
+            .and_then(|node| node.transform3d.as_mut())
+        {
+            transform.position = position.to_array().map(round_off);
+            if local.orientation().dot(rotation).abs() < 0.999_999 {
+                transform.set_orientation(rotation);
+                transform.rotation = transform.rotation.map(round_off);
+            }
+        }
     }
 
     /// Repair `next_id` so it sits above every existing node id.
@@ -349,6 +446,7 @@ impl SceneDocument {
             return false;
         }
 
+        let poses = SceneWorld3D::from_nodes(&self.nodes);
         let moved_ids: HashSet<u64> = root_ids
             .iter()
             .flat_map(|root_id| self.subtree_ids(*root_id))
@@ -361,6 +459,9 @@ impl SceneDocument {
             }
         }
         self.nodes.extend(moved_nodes);
+        for root_id in root_ids {
+            self.keep_world_pose(&poses, root_id);
+        }
         true
     }
 
@@ -508,6 +609,11 @@ impl SceneDocument {
         duplicate.parent = duplicated_parent.or(duplicate.parent);
         duplicate.position[0] += position_delta[0];
         duplicate.position[1] += position_delta[1];
+        if duplicated_parent.is_none() {
+            if let Some(transform) = duplicate.transform3d.as_mut() {
+                transform.position[0] += 1.0;
+            }
+        }
         self.nodes.push(duplicate);
 
         if let Some(child_ids) = children_by_parent.get(&source_id) {
@@ -585,6 +691,10 @@ fn new_node_id() -> u64 {
         s.set(v);
         v
     })
+}
+
+fn round_off(value: f32) -> f32 {
+    (value * 10_000.0).round() / 10_000.0 + 0.0
 }
 
 fn default_scene_window_size() -> [f32; 2] {
@@ -682,6 +792,46 @@ mod tests {
 
     fn test_node(id: u64) -> SceneNode {
         new_scene_node(id, SceneNodeKind::Empty, None, 0)
+    }
+
+    #[test]
+    fn moving_a_block_into_a_turned_group_leaves_it_where_it_stands() {
+        let mut doc = SceneDocument::new("room");
+        let block = doc.add_node(SceneNodeKind::Block3d, None);
+        let group = doc.add_node(SceneNodeKind::Group, None);
+        doc.node_mut(block).unwrap().transform3d.as_mut().unwrap().position = [3.0, 1.0, -2.0];
+        let around = doc.node_mut(group).unwrap().transform3d.as_mut().unwrap();
+        around.position = [10.0, 0.0, 4.0];
+        around.rotation = [0.0, 90.0, 0.0];
+        let pose = |doc: &SceneDocument| {
+            let world = SceneWorld3D::from_nodes(&doc.nodes);
+            let node = world.node(block).unwrap();
+            (node.position, node.rotation)
+        };
+        let before = pose(&doc);
+        for parent in [Some(group), None] {
+            assert!(doc.reparent_nodes(&[block], parent));
+            let after = pose(&doc);
+            assert!(after.0.abs_diff_eq(before.0, 1e-3), "{after:?}");
+            assert!(after.1.dot(before.1).abs() > 0.9999, "{after:?}");
+        }
+    }
+
+    #[test]
+    fn a_document_turns_3d_with_its_first_block() {
+        let mut doc = SceneDocument::new("room");
+        doc.add_node(SceneNodeKind::Group, None);
+        assert!(!doc.is_3d());
+        doc.add_node(SceneNodeKind::Block3d, None);
+        assert!(doc.is_3d());
+        let copies = doc.duplicate_nodes(&[doc.nodes[1].id], [28.0, 28.0]);
+        let (from, to) = (&doc.nodes[1], doc.node(copies[0]).unwrap());
+        assert_eq!(
+            to.transform3d.unwrap().position[0],
+            from.transform3d.unwrap().position[0] + 1.0
+        );
+        let text = doc.pretty_json();
+        assert_eq!(serde_json::from_str::<SceneDocument>(&text).unwrap(), doc);
     }
 
     #[test]

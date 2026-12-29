@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use crate::scene::{
-    SceneDocument, SceneNode, SceneNodeCameraExt, SceneNodeKind, SceneNodeKindExt,
+    default_transform3d, SceneDocument, SceneNode, SceneNodeCameraExt, SceneNodeKind, SceneNodeKindExt,
     SceneNodeReorderDirection,
 };
 use rengine::*;
@@ -83,6 +83,7 @@ const INSPECTOR_CAMERA_USE_SCENE_SIZE_ID: usize = 132;
 const INSPECTOR_CAMERA_VIEW_WIDTH_ID: usize = 133;
 const INSPECTOR_CAMERA_VIEW_HEIGHT_ID: usize = 134;
 const INSPECTOR_SCROLL_REGION_ID: usize = 140;
+const INSPECTOR_TRANSFORM_3D_BASE_ID: usize = 150;
 const INSPECTOR_JSON_SAVE_ID: usize = 180;
 const INSPECTOR_JSON_RELOAD_ID: usize = 181;
 const INSPECTOR_JSON_SCROLL_REGION_ID: usize = 182;
@@ -123,6 +124,15 @@ const NODE_KIND_OPTIONS: [SceneNodeKind; 11] = [
     SceneNodeKind::Camera2d,
 ];
 
+const NODE_KIND_OPTIONS_3D: [SceneNodeKind; 6] = [
+    SceneNodeKind::Block3d,
+    SceneNodeKind::Spawn3d,
+    SceneNodeKind::Volume3d,
+    SceneNodeKind::Light3d,
+    SceneNodeKind::Camera3d,
+    SceneNodeKind::Group,
+];
+
 mod audio;
 mod drawing;
 mod filesystem;
@@ -130,6 +140,7 @@ mod forms;
 mod polygon;
 mod popup;
 mod state;
+mod viewport3d;
 mod windowing;
 
 pub(crate) use audio::*;
@@ -138,6 +149,7 @@ pub(crate) use filesystem::*;
 pub(crate) use forms::*;
 pub(crate) use popup::*;
 pub(crate) use state::*;
+pub(crate) use viewport3d::*;
 pub(crate) use windowing::*;
 
 pub struct RengineNativeEditor {
@@ -225,6 +237,7 @@ pub struct RengineNativeEditor {
     preview_manifest_path: Option<PathBuf>,
     /// The Audio tab's open track and loop points (`app/audio.rs`).
     audio_editor: Option<AudioEditorState>,
+    viewport3d: Viewport3D,
 }
 
 impl Game for RengineNativeEditor {
@@ -292,6 +305,7 @@ impl Game for RengineNativeEditor {
             anim_scrub_dragging: false,
             anim_needs_replay: false,
             audio_editor: None,
+            viewport3d: Viewport3D::new(engine),
         };
 
         editor.refresh_inspector_form();

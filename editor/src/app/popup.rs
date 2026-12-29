@@ -125,16 +125,18 @@ impl RengineNativeEditor {
                 .into_iter()
                 .map(|theme| PopupMenuAction::ThemeSet { theme })
                 .collect(),
-            PopupMenuKind::AddNode { parent, position } => NODE_KIND_OPTIONS
+            PopupMenuKind::AddNode { parent, position } => self
+                .node_kind_options()
                 .into_iter()
                 .map(|kind| PopupMenuAction::AddNode {
                     kind,
                     parent: *parent,
                     position: *position,
                 })
-                .chain(std::iter::once(PopupMenuAction::BeginPolygon))
+                .chain((!self.scene_is_3d()).then_some(PopupMenuAction::BeginPolygon))
                 .collect(),
-            PopupMenuKind::ChangeNodeKind { node_id } => NODE_KIND_OPTIONS
+            PopupMenuKind::ChangeNodeKind { node_id } => self
+                .node_kind_options()
                 .into_iter()
                 .map(|kind| PopupMenuAction::ChangeNodeKind {
                     node_id: *node_id,
@@ -234,7 +236,7 @@ impl RengineNativeEditor {
         match action {
             PopupMenuAction::AppShortcutHelp => {
                 self.bottom_tab = BottomTab::Activity;
-                self.push_log("Shortcuts: Ctrl+N new | Ctrl+O open | Ctrl+S save | F frame | Shift drag: disable snap");
+                self.push_log("Shortcuts: Ctrl+N new | Ctrl+O open | Ctrl+S save | F frame | Delete remove | Shift drag: disable snap");
             }
             PopupMenuAction::FileNewScene => self.new_scene(),
             PopupMenuAction::FileOpenScene => self.open_scene(),
@@ -272,6 +274,9 @@ impl RengineNativeEditor {
                     if let Some(node) = tab.scene.node_mut(node_id) {
                         if node.kind != kind {
                             node.kind = kind;
+                            if kind.is_3d() && node.transform3d.is_none() {
+                                node.transform3d = Some(default_transform3d(kind));
+                            }
                             tab.mark_dirty();
                             changed = true;
                         }
@@ -317,10 +322,10 @@ pub(crate) fn editor_window_rect(engine: &Engine) -> PanelRect {
 
 pub(crate) fn popup_menu_rect(
     menu: &PopupMenuState,
+    item_count: usize,
     width: f32,
     window_rect: PanelRect,
 ) -> PanelRect {
-    let item_count = popup_menu_item_count(&menu.kind);
     let height = item_count as f32 * POPUP_MENU_ITEM_HEIGHT + 10.0;
     let pad = 8.0;
     let min_x = window_rect.x + pad;
@@ -335,25 +340,6 @@ pub(crate) fn popup_menu_rect(
         preferred_y.clamp(min_y, max_y)
     };
     PanelRect::new(x, y, width, height)
-}
-
-pub(crate) fn popup_menu_item_count(kind: &PopupMenuKind) -> usize {
-    match kind {
-        PopupMenuKind::AppMenu => 2,
-        PopupMenuKind::FileMenu => 8,
-        PopupMenuKind::ViewMenu => 5,
-        PopupMenuKind::ThemeMenu => EditorTheme::all().len(),
-        PopupMenuKind::AddNode { .. } | PopupMenuKind::ChangeNodeKind { .. } => {
-            NODE_KIND_OPTIONS.len()
-        }
-        PopupMenuKind::ProjectEntry { path } => {
-            if path.is_file() && is_scene_path(path) {
-                3
-            } else {
-                2
-            }
-        }
-    }
 }
 
 pub(crate) fn popup_menu_item_rect(menu_rect: PanelRect, index: usize) -> PanelRect {

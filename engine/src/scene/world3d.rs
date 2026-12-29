@@ -1,0 +1,316 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+
+use glam::{EulerRot, Mat4, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+
+use super::data2d::parse_srgb_color;
+use super::{EditorSceneDocument, EditorSceneNode, EditorSceneNodeKind};
+use crate::assets::{AssetError, Color};
+use crate::renderer3d::{Camera3D, DrawCmd3D, Frame3D, MeshId};
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EditorTransform3D {
+    #[serde(default)]
+    pub position: [f32; 3],
+    #[serde(default, skip_serializing_if = "is_unrotated")]
+    pub rotation: [f32; 3],
+    #[serde(default = "unit_size")]
+    pub size: [f32; 3],
+}
+
+fn is_unrotated(rotation: &[f32; 3]) -> bool {
+    *rotation == [0.0; 3]
+}
+
+fn unit_size() -> [f32; 3] {
+    [1.0; 3]
+}
+
+impl Default for EditorTransform3D {
+    fn default() -> Self {
+        Self {
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+            size: unit_size(),
+        }
+    }
+}
+
+impl EditorTransform3D {
+    pub fn orientation(&self) -> Quat {
+        let [pitch, yaw, roll] = self.rotation.map(f32::to_radians);
+        Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll)
+    }
+
+    pub fn set_orientation(&mut self, orientation: Quat) {
+        let (yaw, pitch, roll) = orientation.to_euler(EulerRot::YXZ);
+        self.rotation = [pitch, yaw, roll].map(f32::to_degrees);
+    }
+}
+
+pub(super) fn sorted_properties<S: serde::Serializer>(
+    properties: &HashMap<String, String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    properties
+        .iter()
+        .collect::<BTreeMap<_, _>>()
+        .serialize(serializer)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneNode3D {
+    pub id: u64,
+    pub parent: Option<u64>,
+    pub name: String,
+    pub kind: EditorSceneNodeKind,
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub size: Vec3,
+    pub visible: bool,
+    pub properties: HashMap<String, String>,
+}
+
+impl SceneNode3D {
+    pub fn property(&self, key: &str) -> Option<&str> {
+        self.properties.get(key).map(|value| value.trim())
+    }
+
+    pub fn number(&self, key: &str, default: f32) -> f32 {
+        self.property(key)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(default)
+    }
+
+    pub fn flag(&self, key: &str, default: bool) -> bool {
+        match self.property(key) {
+            Some("true" | "1" | "yes") => true,
+            Some("false" | "0" | "no") => false,
+            _ => default,
+        }
+    }
+
+    pub fn color(&self, key: &str, default: Color) -> Color {
+        parse_srgb_color(self.property(key), default)
+    }
+
+    pub fn forward(&self) -> Vec3 {
+        self.rotation * Vec3::NEG_Z
+    }
+
+    pub fn matrix(&self) -> Mat4 {
+        Mat4::from_scale_rotation_translation(self.size, self.rotation, self.position)
+    }
+
+    pub fn corners(&self) -> [Vec3; 8] {
+        let matrix = self.matrix();
+        std::array::from_fn(|i| {
+            let side = |bit: usize| if i >> bit & 1 == 1 { 0.5 } else { -0.5 };
+            matrix.transform_point3(Vec3::new(side(0), side(1), side(2)))
+        })
+    }
+
+    pub fn ray_hit(&self, origin: Vec3, direction: Vec3) -> Option<(f32, Vec3)> {
+        let unturn = self.rotation.inverse();
+        let start = unturn * (origin - self.position);
+        let along = unturn * direction;
+        let half = self.size.abs() * 0.5;
+        let (mut near, mut far) = (0.0f32, f32::INFINITY);
+        let mut normal = -along;
+        for axis in 0..3 {
+            if along[axis].abs() < 1e-8 {
+                if start[axis].abs() > half[axis] {
+                    return None;
+                }
+                continue;
+            }
+            let sign = along[axis].signum();
+            let enter = (-sign * half[axis] - start[axis]) / along[axis];
+            let leave = (sign * half[axis] - start[axis]) / along[axis];
+            if enter > near {
+                near = enter;
+                normal = Vec3::ZERO;
+                normal[axis] = -sign;
+            }
+            far = far.min(leave);
+        }
+        (near <= far).then(|| (near, (self.rotation * normal).normalize()))
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SceneWorld3D {
+    pub nodes: Vec<SceneNode3D>,
+}
+
+impl SceneWorld3D {
+    pub fn load_from_path(path: impl AsRef<Path>) -> Result<Self, AssetError> {
+        let path = path.as_ref();
+        let text = std::fs::read_to_string(path).map_err(|source| AssetError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Self::from_json(&text).map_err(|source| AssetError::Json {
+            path: path.to_path_buf(),
+            source,
+        })
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str::<EditorSceneDocument>(text).map(|doc| Self::from_nodes(&doc.nodes))
+    }
+
+    pub fn from_nodes(nodes: &[EditorSceneNode]) -> Self {
+        let by_id: HashMap<u64, &EditorSceneNode> =
+            nodes.iter().map(|node| (node.id, node)).collect();
+        let nodes = nodes
+            .iter()
+            .filter_map(|node| {
+                let own = node.transform3d?;
+                let mut position = Vec3::from(own.position);
+                let mut rotation = own.orientation();
+                let mut visible = node.visible;
+                let mut seen = HashSet::from([node.id]);
+                let mut above = node.parent;
+                while let Some(parent) = above.and_then(|id| by_id.get(&id)) {
+                    if !seen.insert(parent.id) {
+                        break;
+                    }
+                    let transform = parent.transform3d.unwrap_or_default();
+                    let turn = transform.orientation();
+                    position = Vec3::from(transform.position) + turn * position;
+                    rotation = turn * rotation;
+                    visible &= parent.visible;
+                    above = parent.parent;
+                }
+                Some(SceneNode3D {
+                    id: node.id,
+                    parent: node.parent,
+                    name: node.name.clone(),
+                    kind: node.kind,
+                    position,
+                    rotation,
+                    size: Vec3::from(own.size),
+                    visible,
+                    properties: node.properties.clone(),
+                })
+            })
+            .collect();
+        Self { nodes }
+    }
+
+    pub fn node(&self, id: u64) -> Option<&SceneNode3D> {
+        self.nodes.iter().find(|node| node.id == id)
+    }
+
+    pub fn find(&self, name: &str) -> Option<&SceneNode3D> {
+        self.nodes.iter().find(|node| node.name == name)
+    }
+
+    pub fn of_kind(&self, kind: EditorSceneNodeKind) -> impl Iterator<Item = &SceneNode3D> {
+        self.nodes
+            .iter()
+            .filter(move |node| node.kind == kind && node.visible)
+    }
+
+    pub fn camera(&self) -> Option<Camera3D> {
+        let node = self.of_kind(EditorSceneNodeKind::Camera3d).next()?;
+        let mut camera = Camera3D::new();
+        let forward = node.forward();
+        camera.position = node.position;
+        camera.yaw = forward.x.atan2(-forward.z);
+        camera.pitch = forward.y.clamp(-1.0, 1.0).asin();
+        camera.fov_y = node.number("fov", 60.0).to_radians();
+        Some(camera)
+    }
+
+    pub fn light(&self, frame: &mut Frame3D) {
+        if let Some(sun) = self.of_kind(EditorSceneNodeKind::Light3d).next() {
+            frame.light_dir = -sun.forward();
+            frame.light_color = sun.color("color", Color::WHITE);
+            frame.light_intensity = sun.number("energy", 0.8);
+            frame.ambient_color = sun.color("ambient_color", Color::WHITE);
+            frame.ambient_intensity = sun.number("ambient", 0.3);
+        }
+    }
+
+    pub fn draw(&self, frame: &mut Frame3D, unit_cube: MeshId) {
+        self.light(frame);
+        for block in self.of_kind(EditorSceneNodeKind::Block3d) {
+            frame.draw_mesh_transformed(
+                DrawCmd3D::new(unit_cube, block.position)
+                    .with_rotation(block.rotation)
+                    .with_scale(block.size)
+                    .with_tint(block.color("color", BLOCK_COLOR)),
+            );
+        }
+    }
+}
+
+const BLOCK_COLOR: Color = Color::rgb(0.38, 0.36, 0.32);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCENE: &str = r#"{"nodes":[
+        {"id":1,"name":"room","kind":"Group",
+         "transform3d":{"position":[10,0,0],"rotation":[0,90,0]}},
+        {"id":2,"parent":1,"name":"wall","kind":"Block3d",
+         "transform3d":{"position":[0,1,-4],"size":[6,2,1]},
+         "properties":{"color":"255,0,0","solid":"false"}},
+        {"id":3,"name":"sun","kind":"Light3d","visible":false,
+         "transform3d":{"rotation":[-90,0,0]}},
+        {"id":4,"name":"flat","kind":"Label"}
+    ]}"#;
+
+    #[test]
+    fn children_turn_and_move_with_their_parent() {
+        let world = SceneWorld3D::from_json(SCENE).unwrap();
+        assert_eq!(
+            world.nodes.len(),
+            3,
+            "a node with no 3d transform is left out"
+        );
+        let wall = world.find("wall").unwrap();
+        assert!(wall.position.abs_diff_eq(Vec3::new(6.0, 1.0, 0.0), 1e-5));
+        assert!(wall.forward().abs_diff_eq(Vec3::NEG_X, 1e-5));
+        assert!(!wall.flag("solid", true));
+        assert_eq!(wall.color("color", Color::WHITE), Color::RED);
+        assert_eq!(world.of_kind(EditorSceneNodeKind::Light3d).count(), 0);
+    }
+
+    #[test]
+    fn rays_hit_turned_boxes() {
+        let world = SceneWorld3D::from_json(SCENE).unwrap();
+        let wall = world.find("wall").unwrap();
+        let (distance, normal) = wall
+            .ray_hit(Vec3::new(0.0, 1.0, 2.5), Vec3::X)
+            .expect("the turned wall is 6 deep here");
+        assert!((distance - 5.5).abs() < 1e-4);
+        assert!(normal.abs_diff_eq(Vec3::NEG_X, 1e-4));
+        assert!(wall.ray_hit(Vec3::new(0.0, 1.0, 3.5), Vec3::X).is_none());
+        assert!(wall.ray_hit(Vec3::new(9.0, 1.0, 0.0), Vec3::X).is_none());
+    }
+
+    #[test]
+    fn a_parent_loop_does_not_hang() {
+        let looped = r#"{"nodes":[
+            {"id":1,"parent":2,"kind":"Group","transform3d":{}},
+            {"id":2,"parent":1,"kind":"Group","transform3d":{}}]}"#;
+        assert_eq!(SceneWorld3D::from_json(looped).unwrap().nodes.len(), 2);
+    }
+
+    #[test]
+    fn saving_keeps_3d_data_and_leaves_2d_nodes_alone() {
+        let doc: EditorSceneDocument = serde_json::from_str(SCENE).unwrap();
+        let saved = serde_json::to_string(&doc).unwrap();
+        assert_eq!(
+            serde_json::from_str::<EditorSceneDocument>(&saved).unwrap(),
+            doc
+        );
+        assert_eq!(saved.matches("transform3d").count(), 3);
+        assert!(saved.contains(r#"{"color":"255,0,0","solid":"false"}"#));
+    }
+}

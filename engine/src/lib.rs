@@ -37,7 +37,7 @@ pub use math::TimeState;
 pub use math::{ease, lerp, Easing, LoopMode, Tween};
 pub use math::{EventQueue, Timer};
 pub use renderer::{
-    Camera2D, CameraBounds, DrawParams, Frame, NineSlice, PostEffect, PostFxChain, RenderTarget,
+    Camera2D, CameraBounds, DrawParams, Frame, NineSlice, PostEffect, PostFxChain, RenderTarget, WorldTarget,
     Sprite, TextureId,
 };
 
@@ -98,7 +98,7 @@ pub use netcode::{
 pub use app::{run3d, run3d_with_scenes, Engine3D, Game3D};
 pub use renderer3d::{cube_mesh, floor_quad, wall_quad};
 pub use renderer3d::{Camera3D, DrawCmd3D, Frame3D, MeshId, Vertex3D, Viewmodel3D};
-pub use scene::{Scene3D, SceneOp3D};
+pub use scene::{EditorTransform3D, Scene3D, SceneNode3D, SceneOp3D, SceneWorld3D};
 
 pub use glam::{DVec2, Quat, Vec2, Vec3};
 

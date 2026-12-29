@@ -16,6 +16,7 @@ struct VertexInput {
     @location(5) model_2:  vec4<f32>,
     @location(6) model_3:  vec4<f32>,
     @location(7) rotation: vec4<f32>,
+    @location(8) tint:     vec4<f32>,
 };
 
 struct VertexOutput {
@@ -32,7 +33,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let q = in.rotation;
     let turn = 2.0 * cross(q.xyz, in.normal);
     out.world_normal = in.normal + q.w * turn + cross(q.xyz, turn);
-    out.color         = in.color;
+    out.color         = in.color * in.tint;
     return out;
 }
 

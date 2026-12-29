@@ -119,6 +119,34 @@ Dragging a node now moves its subtree as well, which makes grouped prefab compos
 
 This is intentionally simple, but it is the right substrate for future snapping, gizmos, guides, and richer scene tools.
 
+### 3D Scenes
+
+A scene turns 3D as soon as one of its nodes has a `transform3d`, so adding a Block3D to an empty scene is enough. The viewport then draws the scene with the same renderer games use.
+
+3D node kinds:
+
+- **Block3D**: a box. `color` is `r,g,b`.
+- **Spawn3D**: a place to put a player. Its position is at the feet.
+- **Volume3D**: an area with no surface, drawn as an outline.
+- **Light3D**: the sun. Its rotation is the direction it shines in, with `color`, `energy`, `ambient` and `ambient_color`.
+- **Camera3D**: a view, with `fov`.
+- **Group**: moves and turns everything under it.
+
+Positions and rotations are relative to the parent node. Sizes are not inherited. Moving a node to another parent leaves it where it stands.
+
+Controls:
+
+- Hold right mouse to look, with WASD, Q and E to fly and Shift to go faster.
+- Wheel zooms, middle drag pans, F frames the selection or the whole scene.
+- Click selects, Ctrl+click adds to the selection.
+- `1` is the move tool: drag an arrow for one axis, or the block itself to slide it across the floor.
+- `2` is the size tool: drag a square to move that face of a block while the opposite face stays put.
+- `R` turns the selection a quarter turn, Delete removes it, Ctrl+D copies it.
+- Right click adds a node where you clicked, next to the node you clicked.
+- The Snap button steps through grid sizes. Hold Shift to ignore the grid.
+
+Every other property shows as a plain key and value row.
+
 ## Why the Current Editor Works the Way It Does
 
 ### It Optimizes for Diffable Data Early

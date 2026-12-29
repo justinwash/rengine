@@ -1713,7 +1713,9 @@ pub struct EditorSceneNode {
     pub runtime_prefab: String,
     #[serde(default)]
     pub asset_alias: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform3d: Option<super::EditorTransform3D>,
+    #[serde(default, serialize_with = "super::world3d::sorted_properties")]
     pub properties: HashMap<String, String>,
 }
 
@@ -1756,6 +1758,12 @@ pub enum EditorSceneNodeKind {
     /// Invisible, carries `script_path` and `param_*` — an action with no
     /// visual of its own.
     Action,
+
+    Block3d,
+    Spawn3d,
+    Volume3d,
+    Light3d,
+    Camera3d,
 }
 
 impl EditorSceneNodeKind {
@@ -1775,7 +1783,19 @@ impl EditorSceneNodeKind {
             Self::List => "List",
             Self::Shape => "Shape",
             Self::Action => "Action",
+            Self::Block3d => "Block3D",
+            Self::Spawn3d => "Spawn3D",
+            Self::Volume3d => "Volume3D",
+            Self::Light3d => "Light3D",
+            Self::Camera3d => "Camera3D",
         }
+    }
+
+    pub fn is_3d(self) -> bool {
+        matches!(
+            self,
+            Self::Block3d | Self::Spawn3d | Self::Volume3d | Self::Light3d | Self::Camera3d
+        )
     }
 
     /// The `ui` draw kind this node type implies, if any.
@@ -2757,6 +2777,7 @@ mod tests {
             script_path: String::new(),
             runtime_prefab: String::new(),
             asset_alias: String::new(),
+            transform3d: None,
             properties: pairs
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -3072,6 +3093,7 @@ mod tests {
                     script_path: "scripts/player_spawn.rs".to_string(),
                     runtime_prefab: String::new(),
                     asset_alias: String::new(),
+                    transform3d: None,
                     properties: spawn_properties,
                 },
                 EditorSceneNode {
@@ -3085,6 +3107,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: String::new(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3098,6 +3121,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: "tree".to_string(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3111,6 +3135,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: "gem".to_string(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
             ],
@@ -3176,6 +3201,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: String::new(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3189,6 +3215,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: "tree".to_string(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3202,6 +3229,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: String::new(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3215,6 +3243,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: "gem".to_string(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
             ],
@@ -3245,6 +3274,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: String::new(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3258,6 +3288,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: "tree".to_string(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3271,6 +3302,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: "gem".to_string(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3284,6 +3316,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: String::new(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3297,6 +3330,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: "gem".to_string(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3310,6 +3344,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: "tree".to_string(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
             ],
@@ -3343,6 +3378,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: String::new(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3356,6 +3392,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: String::new(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
             ],
@@ -3385,6 +3422,7 @@ mod tests {
                 script_path: String::new(),
                 runtime_prefab: String::new(),
                 asset_alias: "tree".to_string(),
+                transform3d: None,
                 properties: HashMap::new(),
             }],
             animations: Vec::new(),
@@ -3413,6 +3451,7 @@ mod tests {
                 script_path: String::new(),
                 runtime_prefab: String::new(),
                 asset_alias: String::new(),
+                transform3d: None,
                 properties: HashMap::new(),
             }],
             animations: Vec::new(),
@@ -3442,6 +3481,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: String::new(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3455,6 +3495,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: String::new(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
             ],
@@ -3485,6 +3526,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: String::new(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3498,6 +3540,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: String::new(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3511,6 +3554,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: "crate".to_string(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
             ],
@@ -3547,6 +3591,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: String::new(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3560,6 +3605,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: "tree".to_string(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3573,6 +3619,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: String::new(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
                 EditorSceneNode {
@@ -3586,6 +3633,7 @@ mod tests {
                     script_path: String::new(),
                     runtime_prefab: String::new(),
                     asset_alias: "gem".to_string(),
+                    transform3d: None,
                     properties: HashMap::new(),
                 },
             ],

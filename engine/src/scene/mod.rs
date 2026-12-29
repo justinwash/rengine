@@ -6,6 +6,7 @@ mod script2d;
 mod script_manifest;
 mod validation;
 mod world2d;
+mod world3d;
 
 pub use anim2d::{
     sample_keyframes, sample_track, AnimKeyframe, AnimatedProperty, SceneAnimClip, SceneAnimTrack,
@@ -31,6 +32,7 @@ pub use validation::{
 pub use world2d::{
     NodeHandle2D, SceneLibrary, SceneNode2D, SceneWorld2D, Transform2D, NESTED_SCENE_PROPERTY,
 };
+pub use world3d::{EditorTransform3D, SceneNode3D, SceneWorld3D};
 
 use crate::app::{Engine, Engine3D};
 use crate::assets::Color;

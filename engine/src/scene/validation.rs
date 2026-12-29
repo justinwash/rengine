@@ -137,6 +137,8 @@ struct EditorNode {
     runtime_prefab: String,
     #[serde(default)]
     asset_alias: String,
+    #[serde(default)]
+    transform3d: Option<super::EditorTransform3D>,
 }
 
 /// Validate an editor scene document value, collecting every issue found.
@@ -434,6 +436,21 @@ fn validate_parent(
 }
 
 fn validate_node_source(node: &EditorNode, report: &mut SceneValidationReport) {
+    let is_3d = node.kind.as_deref().is_some_and(|kind| kind.ends_with("3d"));
+    match node.transform3d {
+        None if is_3d => report.push(SceneValidationIssue::error(
+            Some(node.id),
+            format!("3d node {} has no transform3d, so it will not show up", node.id),
+        )),
+        Some(transform) if transform.size.iter().any(|side| *side <= 0.0) => {
+            report.push(SceneValidationIssue::error(
+                Some(node.id),
+                format!("node {} has a side of zero or less", node.id),
+            ));
+        }
+        _ => {}
+    }
+
     let is_sprite = node
         .kind
         .as_deref()
@@ -467,6 +484,18 @@ mod tests {
             "visible": true,
             "asset_alias": alias,
         })
+    }
+
+    #[test]
+    fn broken_3d_nodes_are_reported() {
+        let value = json!({ "nodes": [
+            { "id": 1, "kind": "Block3d", "transform3d": { "size": [1, 1, 1] } },
+            { "id": 2, "kind": "Block3d" },
+            { "id": 3, "kind": "Volume3d", "transform3d": { "size": [1, 0, 1] } },
+        ]});
+        let report = validate_editor_scene(&value, None, None);
+        let broken: Vec<_> = report.errors().map(|issue| issue.node_id).collect();
+        assert_eq!(broken, [Some(2), Some(3)]);
     }
 
     #[test]

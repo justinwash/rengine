@@ -22,7 +22,7 @@ use crate::input::{ActionMap, GamepadAssignMode, GamepadSystem, InputState};
 use crate::math::tween::Easing;
 use crate::math::{Rng, TimeState};
 use crate::renderer::postfx::PostFxChain;
-use crate::renderer::{Frame, RenderTarget, Renderer, TextureId};
+use crate::renderer::{Frame, RenderTarget, Renderer, TextureId, WorldTarget};
 use crate::renderer3d::{Frame3D, MeshId, Renderer3D, Vertex3D};
 use crate::scene::{Globals, Scene, Scene2D, Scene3D, SceneOp, SceneOp3D};
 use crate::text;
@@ -999,6 +999,18 @@ impl Engine {
 
     pub fn resize_render_target(&mut self, target: &mut RenderTarget, width: u32, height: u32) {
         self.renderer.resize_render_target(target, width, height);
+    }
+
+    pub fn create_world_target(&mut self) -> WorldTarget {
+        self.renderer.create_world_target()
+    }
+
+    pub fn create_mesh(&mut self, vertices: &[Vertex3D], indices: &[u32]) -> MeshId {
+        self.renderer.create_mesh(vertices, indices)
+    }
+
+    pub fn replace_mesh(&mut self, id: MeshId, vertices: &[Vertex3D], indices: &[u32]) {
+        self.renderer.replace_mesh(id, vertices, indices);
     }
 
     pub fn load_bytes<P: AsRef<Path>>(&mut self, path: P) -> Result<Arc<[u8]>, AssetError> {

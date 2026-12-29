@@ -711,6 +711,26 @@ The frame is populated via:
 6. If viewmodel draws exist: a second render pass over the viewmodel's index range, with its own uniform buffer (the viewmodel camera's VP matrix) and depth cleared to 1.0 (viewmodel always renders on top). Each buffer is written once per frame, because every queue write lands before any pass runs.
 7. Canvas overlay pass.
 
+#### Drawing 3D inside a 2D game
+
+The mesh passes live in `renderer3d/world.rs`. `WorldRenderer` holds the pipeline and meshes, and a `WorldView` holds one view's camera, stream buffers and depth. `Renderer3D` draws one into the window, and the 2D `Renderer` draws any number of them into textures:
+
+```rust
+let view = engine.create_world_target();
+let cube = engine.create_mesh(&vertices, &indices);
+
+let world = frame.world_target(&view, (800, 450));
+world.camera = camera;
+world.draw_mesh(cube, position);
+frame.canvas(0).image(view.texture_id(), x, y, w, h);
+```
+
+The texture follows the size passed each frame. `DrawCmd3D::with_tint` multiplies a mesh's vertex colours, so one white cube can stand in for every coloured box.
+
+#### 3D scenes
+
+`SceneWorld3D` (`scene/world3d.rs`) loads the `transform3d` nodes of an editor scene, resolves parents into world positions, and can draw the blocks, set the light, give back the scene camera and test rays against boxes. Shown in `samples/features/feature-scene3d`.
+
 ### 5.3 [`Viewmodel3D`](https://github.com/justinwash/rengine/blob/master/engine/src/renderer3d/mod.rs#L35) Rendering
 
 The `Viewmodel3D` has its own `Camera3D` with tight near/far planes (0.01–16.0) and narrow FOV (50°). This prevents viewmodel geometry from clipping into walls.

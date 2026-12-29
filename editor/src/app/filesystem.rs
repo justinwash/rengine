@@ -1107,6 +1107,7 @@ impl RengineNativeEditor {
             tab.push_undo_entry(history_entry);
             node_id
         };
+        self.place_new_node_3d(node_id);
 
         if kind == SceneNodeKind::Sprite {
             if let Some(path) = &selected_sprite_path {

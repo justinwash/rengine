@@ -1,4 +1,4 @@
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 
 #[derive(Debug, Clone)]
 pub struct Camera3D {
@@ -53,6 +53,19 @@ impl Camera3D {
         self.projection_matrix(aspect_ratio) * self.view_matrix()
     }
 
+    pub fn screen_ray(&self, ndc: Vec2, aspect_ratio: f32) -> Vec3 {
+        let forward = self.forward();
+        let right = self.right();
+        let up = right.cross(forward);
+        let half = (self.fov_y * 0.5).tan();
+        (forward + right * ndc.x * half * aspect_ratio + up * ndc.y * half).normalize()
+    }
+
+    pub fn project(&self, point: Vec3, aspect_ratio: f32) -> Option<Vec2> {
+        let clip = self.view_projection(aspect_ratio) * point.extend(1.0);
+        (clip.w > self.z_near).then(|| Vec2::new(clip.x, clip.y) / clip.w)
+    }
+
     pub fn mouse_look(&mut self, dx: f64, dy: f64, sensitivity: f32) {
         self.yaw += dx as f32 * sensitivity;
         self.pitch -= dy as f32 * sensitivity;
@@ -65,5 +78,24 @@ impl Camera3D {
 impl Default for Camera3D {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_point_on_a_screen_ray_projects_back_to_where_it_came_from() {
+        let mut camera = Camera3D::new();
+        camera.position = Vec3::new(3.0, 2.0, -5.0);
+        camera.yaw = 0.7;
+        camera.pitch = -0.4;
+        let at = Vec2::new(-0.6, 0.35);
+        let point = camera.position + camera.screen_ray(at, 1.6) * 12.0;
+        assert!(camera.project(point, 1.6).unwrap().abs_diff_eq(at, 1e-4));
+        assert!(camera
+            .project(camera.position - camera.forward(), 1.6)
+            .is_none());
     }
 }

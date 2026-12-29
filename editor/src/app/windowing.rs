@@ -607,6 +607,10 @@ impl RengineNativeEditor {
             return;
         }
 
+        if self.scene_is_3d() && layout.viewport.contains(mouse) {
+            return;
+        }
+
         if self.handle_viewport_context_click(mouse, layout) {
             return;
         }
@@ -780,6 +784,7 @@ impl RengineNativeEditor {
         let window_rect = editor_window_rect(engine);
         let rect = popup_menu_rect(
             menu,
+            labels.len(),
             popup_menu_width(labels.iter().map(String::as_str)),
             window_rect,
         );
@@ -1169,6 +1174,11 @@ impl RengineNativeEditor {
             return;
         }
 
+        if self.scene_is_3d() {
+            self.press_viewport_3d(engine, mouse, layout.viewport);
+            return;
+        }
+
         // The polygon tool owns the viewport while it is armed: a click places
         // a point rather than selecting whatever is under it. Checked before
         // the toolbar so a stray click on the toolbar cannot silently drop a
@@ -1313,7 +1323,7 @@ impl RengineNativeEditor {
     }
 
     pub(crate) fn handle_viewport_pan_press(&mut self, engine: &Engine, layout: &ShellLayout) {
-        if !engine.input().is_mouse_pressed(2) {
+        if !engine.input().is_mouse_pressed(2) || self.scene_is_3d() {
             return;
         }
 
@@ -1330,6 +1340,11 @@ impl RengineNativeEditor {
     }
 
     pub(crate) fn update_viewport_drag(&mut self, engine: &Engine, layout: &ShellLayout) {
+        if self.scene_is_3d() {
+            self.update_viewport_3d(engine, layout.viewport);
+            return;
+        }
+
         let left_mouse_down = engine.input().is_mouse_down(0);
         if !left_mouse_down {
             let box_selection = self.active_scene_tab().viewport_box_selection.clone();
@@ -1602,6 +1617,10 @@ impl RengineNativeEditor {
     }
 
     pub(crate) fn frame_active_scene_view(&mut self) {
+        if self.scene_is_3d() {
+            self.frame_scene_3d();
+            return;
+        }
         let (target_center, frame_label) = {
             let tab = self.active_scene_tab();
             if tab.has_selection() {
@@ -1783,6 +1802,7 @@ mod tests {
             script_path: String::new(),
             runtime_prefab: String::new(),
             asset_alias: String::new(),
+            transform3d: None,
             properties: std::collections::HashMap::new(),
         }
     }

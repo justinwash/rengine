@@ -3135,6 +3135,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rengine-feature-scene3d"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "rengine",
+]
+
+[[package]]
 name = "rengine-feature-scenes"
 version = "0.1.0"
 dependencies = [
