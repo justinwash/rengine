@@ -1,7 +1,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 const PROJECT_TREE_SCAN_MAX_NODES: usize = 4000;
 const PROJECT_TREE_SCAN_MAX_DEPTH: usize = 8;
@@ -33,6 +33,18 @@ struct EditorProjectManifest {
     /// the editor actually loaded rather than to id 0.
     #[serde(default)]
     fonts: BTreeMap<String, String>,
+    #[serde(default)]
+    preview: BTreeMap<String, String>,
+}
+
+impl EditorProjectManifest {
+    fn parse(text: &str) -> serde_json::Result<Self> {
+        let mut manifest: Self = serde_json::from_str(text)?;
+        for (key, sample) in std::mem::take(&mut manifest.preview) {
+            manifest.theme.entry(key).or_insert(sample);
+        }
+        Ok(manifest)
+    }
 }
 
 pub(crate) struct StartupProjectSelection {
@@ -638,6 +650,7 @@ impl RengineNativeEditor {
             preferences: None,
             theme: BTreeMap::new(),
             fonts: BTreeMap::new(),
+            preview: BTreeMap::new(),
         };
 
         let serialized = match serde_json::to_string_pretty(&manifest) {
@@ -1352,7 +1365,7 @@ fn find_project_manifest_in_directory(directory: &Path) -> Option<PathBuf> {
 fn load_project_manifest_selection(path: &Path) -> Result<StartupProjectSelection, String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("failed to read {}: {}", path.display(), error))?;
-    let manifest: EditorProjectManifest = serde_json::from_str(&text)
+    let manifest = EditorProjectManifest::parse(&text)
         .map_err(|error| format!("failed to parse {}: {}", path.display(), error))?;
 
     let root_value = manifest.project_root.trim();
@@ -1452,7 +1465,7 @@ pub(crate) fn build_preview_bindings(
         let Ok(text) = fs::read_to_string(&manifest) else {
             continue;
         };
-        let Ok(parsed) = serde_json::from_str::<EditorProjectManifest>(&text) else {
+        let Ok(parsed) = EditorProjectManifest::parse(&text) else {
             continue;
         };
         let root = manifest.parent().unwrap_or(Path::new("."));
@@ -1507,7 +1520,10 @@ pub(crate) fn bind_authored_line_heights(
         if bindings.contains_key(key) {
             continue;
         }
-        let Some(size) = node.property("ui_text_size").and_then(|s| s.trim().parse().ok()) else {
+        let Some(size) = node
+            .property("ui_text_size")
+            .and_then(|s| s.trim().parse().ok())
+        else {
             continue;
         };
         // The node's own `ui_font` is a `{font_hud}` token, and the ids the
@@ -1673,7 +1689,7 @@ impl RengineNativeEditor {
         let Ok(text) = fs::read_to_string(&manifest) else {
             return;
         };
-        let Ok(parsed) = serde_json::from_str::<EditorProjectManifest>(&text) else {
+        let Ok(parsed) = EditorProjectManifest::parse(&text) else {
             return;
         };
         if parsed.theme.is_empty() {
@@ -1743,6 +1759,17 @@ mod project_scope_tests {
         );
 
         let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn sample_values_fill_in_for_the_running_game() {
+        let manifest = EditorProjectManifest::parse(
+            r#"{"name":"game","root":".","theme":{"ink":"1,2,3"},
+                "preview":{"health":"70","ink":"9,9,9"}}"#,
+        )
+        .unwrap();
+        assert_eq!(manifest.theme["health"], "70");
+        assert_eq!(manifest.theme["ink"], "1,2,3");
     }
 
     /// A scene with no manifest anywhere above it must not adopt an unrelated

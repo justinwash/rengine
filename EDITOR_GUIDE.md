@@ -119,7 +119,19 @@ Dragging a node now moves its subtree as well, which makes grouped prefab compos
 
 This is intentionally simple, but it is the right substrate for future snapping, gizmos, guides, and richer scene tools.
 
-### 3D Scenes
+## Previewing Live Data
+
+UI scenes are full of `{names}` that only the running game can fill in. The project manifest (`.project`) can supply stand-ins for the viewport: `theme` holds real values such as colors, which the game can read too, and `preview` holds samples the game never sees.
+
+```json
+{ "name": "Game", "root": ".",
+  "theme": { "good": "60,220,210" },
+  "preview": { "health": "72", "title": "ROUND 1" } }
+```
+
+Lists preview the rows in their own `ui_repeat_items`.
+
+## 3D Scenes
 
 A scene turns 3D as soon as one of its nodes has a `transform3d`, so adding a Block3D to an empty scene is enough. The viewport then draws the scene with the same renderer games use.
 

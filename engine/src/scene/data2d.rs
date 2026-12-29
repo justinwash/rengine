@@ -221,6 +221,7 @@ impl SceneInstance2D {
     /// - `ui_shadow_color`, `ui_shadow_x`, `ui_shadow_y`: a hard offset drop
     ///   shadow under **any** kind, `ui_shadow_y` positive = down (CSS sense)
     /// - `ui_text`, `ui_text_size`: text contents and size
+    /// - `ui_text_fit`: `true` shrinks a label that is wider than its box
     /// - `ui_tracking`: extra pixels after each glyph (CSS `letter-spacing`),
     ///   applied to drawing, measuring and alignment alike
     pub fn draw_ui_primitive(&self, frame: &mut Frame, time: f32) {
@@ -667,6 +668,7 @@ fn draw_ui_kind_dyn(
     let text_scale = canvas.text_scale();
     let prop_f32 = |n: &str| ui_f32(&get, n, text_scale);
     let prop_i64 = |n: &str| get(n).and_then(|v| v.trim().parse::<i64>().ok());
+    let prop_bool = |n: &str| matches!(get(n).as_deref(), Some("true" | "1" | "yes"));
     let font = node_font(&get);
     // A shadow is the same primitive drawn once more, offset and recoloured,
     // so it recurses with the shadow properties stripped rather than every
@@ -924,6 +926,10 @@ fn draw_ui_kind_dyn(
             let color = parse_srgb_color(get("ui_color").as_deref(), Color::WHITE);
             let size = prop_f32("ui_text_size").unwrap_or(12.0);
             let text = ui_text_or_placeholder(&get);
+            let size = match canvas.measure_text_in(font, &text, size).0 {
+                wide if wide > tw && tw > 0.0 && prop_bool("ui_text_fit") => size * tw / wide,
+                _ => size,
+            };
             let align = parse_text_align(get("ui_text_align").as_deref());
             let anchor_x = match align {
                 TextAlign::Left => tx,

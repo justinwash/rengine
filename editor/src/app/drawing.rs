@@ -1009,14 +1009,11 @@ impl RengineNativeEditor {
         if let Some(world) = &self.ui_preview {
             let size = self.active_scene_tab().scene.view.window_size;
             let center = scene_to_screen_zoomed([0.0, 0.0], viewport, pan, zoom);
-            // The whole document is scaled, so the reference rect the layout
-            // resolves against is scaled too — every authored size is relative
-            // to it, so the screen composes identically at any zoom.
             let root = (
-                center.x - size[0] * 0.5 * zoom,
-                center.y - size[1] * 0.5 * zoom,
-                size[0] * zoom,
-                size[1] * zoom,
+                center.x - size[0] * 0.5,
+                center.y - size[1] * 0.5,
+                size[0],
+                size[1],
             );
             // ponytail: time = 0.0 — a live clock would make ui_bob_*/
             // ui_sway_* authored nodes judder while just sitting in the
@@ -1051,6 +1048,7 @@ impl RengineNativeEditor {
             let mut bindings = self.preview_bindings.clone();
             bind_authored_line_heights(world, canvas, &self.preview_fonts, &mut bindings);
             let draw_time = self.animation_draw_time();
+            canvas.push_scale(center.x, center.y, zoom);
             world.draw_to_canvas_in_with_bindings(canvas, root, draw_time, &bindings);
 
             // Leave no interaction state behind: hit-testing reads the same
@@ -1062,6 +1060,7 @@ impl RengineNativeEditor {
                 PanelRect::new(root.0, root.1, root.2, root.3),
                 Color::from_rgba8(90, 118, 138, 160),
             );
+            canvas.pop_scale();
         }
 
         // The polygon being drawn: the outline so far, and a dot per point.
