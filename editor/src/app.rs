@@ -219,6 +219,7 @@ pub struct RengineNativeEditor {
     polygon_draft: Option<Vec<[f32; 2]>>,
     /// The same fonts as real ids, for measuring authored line heights.
     preview_fonts: BTreeMap<String, FontId>,
+    preview_pictures: BTreeMap<String, rengine::TextureId>,
     /// Which authored animation clip the Anims tab is inspecting, and the
     /// transport state. The clip's playback time is *timeline seconds*, driven
     /// by the scrub/play controls; the preview world gets it applied each
@@ -254,9 +255,12 @@ impl Game for RengineNativeEditor {
             mut startup_logs,
             theme,
             fonts,
+            pictures,
         } = startup_selection;
         let (preview_bindings, preview_fonts) =
             build_preview_bindings(engine, &workspace_root, theme, fonts, &mut startup_logs);
+        let preview_pictures =
+            load_preview_pictures(engine, &workspace_root, pictures, &mut startup_logs);
         let project_tree = ProjectTreeEntry::scan(&workspace_root);
         let branch_name = read_git_branch(&workspace_root);
 
@@ -264,6 +268,7 @@ impl Game for RengineNativeEditor {
             preview_bindings,
             polygon_draft: None,
             preview_fonts,
+            preview_pictures,
             preview_manifest_path: project_file.clone(),
             workspace_root,
             project_browser_root: project_tree.path.clone(),

@@ -33,6 +33,9 @@ struct EditorProjectManifest {
     /// the editor actually loaded rather than to id 0.
     #[serde(default)]
     fonts: BTreeMap<String, String>,
+    /// Picture files by alias, for nodes that name one with `ui_sprite`.
+    #[serde(default)]
+    pictures: BTreeMap<String, String>,
     #[serde(default)]
     preview: BTreeMap<String, String>,
 }
@@ -59,6 +62,7 @@ pub(crate) struct StartupProjectSelection {
     /// literal-`{key}` behaviour it had before.
     pub(crate) theme: BTreeMap<String, String>,
     pub(crate) fonts: BTreeMap<String, String>,
+    pub(crate) pictures: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug)]
@@ -155,6 +159,7 @@ pub(crate) fn resolve_startup_project_selection() -> StartupProjectSelection {
             )],
             theme: BTreeMap::new(),
             fonts: BTreeMap::new(),
+            pictures: BTreeMap::new(),
         };
         fallback
             .startup_logs
@@ -181,6 +186,7 @@ pub(crate) fn resolve_startup_project_selection() -> StartupProjectSelection {
             )],
             theme: BTreeMap::new(),
             fonts: BTreeMap::new(),
+            pictures: BTreeMap::new(),
         };
     }
 
@@ -205,6 +211,7 @@ pub(crate) fn resolve_startup_project_selection() -> StartupProjectSelection {
             )],
             theme: BTreeMap::new(),
             fonts: BTreeMap::new(),
+            pictures: BTreeMap::new(),
         };
     }
 
@@ -216,6 +223,7 @@ pub(crate) fn resolve_startup_project_selection() -> StartupProjectSelection {
         startup_logs: vec!["No project file selected; using working directory".to_string()],
         theme: BTreeMap::new(),
         fonts: BTreeMap::new(),
+        pictures: BTreeMap::new(),
     }
 }
 
@@ -650,6 +658,7 @@ impl RengineNativeEditor {
             preferences: None,
             theme: BTreeMap::new(),
             fonts: BTreeMap::new(),
+            pictures: BTreeMap::new(),
             preview: BTreeMap::new(),
         };
 
@@ -1410,6 +1419,7 @@ fn load_project_manifest_selection(path: &Path) -> Result<StartupProjectSelectio
         startup_logs,
         theme: manifest.theme,
         fonts: manifest.fonts,
+        pictures: manifest.pictures,
     })
 }
 
@@ -1419,6 +1429,29 @@ fn absolute_path_from(base: &Path, path: &Path) -> PathBuf {
     }
 
     base.join(path)
+}
+
+pub(crate) fn load_preview_pictures(
+    engine: &mut Engine,
+    workspace_root: &Path,
+    pictures: BTreeMap<String, String>,
+    startup_logs: &mut Vec<String>,
+) -> BTreeMap<String, rengine::TextureId> {
+    let mut loaded = BTreeMap::new();
+    for (alias, relative) in pictures {
+        let path = workspace_root.join(&relative);
+        let bytes = fs::read(&path).map_err(|err| err.to_string());
+        match bytes.and_then(|bytes| engine.add_picture(&bytes)) {
+            Ok(id) => {
+                loaded.insert(alias, id);
+            }
+            Err(err) => startup_logs.push(format!(
+                "Preview picture `{alias}` ({}) failed to load: {err}",
+                path.display()
+            )),
+        }
+    }
+    loaded
 }
 
 /// The ambient bindings the `ui_preview` resolves against, from the project

@@ -154,6 +154,10 @@ impl RengineNativeEditor {
         let json = self.active_scene_tab_mut().cached_scene_json().to_string();
         self.ui_preview = build_ui_preview_world(&path, &json, &assets);
         self.ui_preview_key = Some(key);
+        if let Some(world) = &mut self.ui_preview {
+            let pictures = self.preview_pictures.iter();
+            world.set_sprite_aliases(pictures.map(|(alias, id)| (alias.as_str(), *id)));
+        }
         if self.ui_preview.is_none() {
             self.push_log(format!(
                 "UI preview: could not build a preview for {} (falling back to node boxes)",

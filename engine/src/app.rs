@@ -984,6 +984,12 @@ impl Engine {
         self.renderer.create_texture(width, height, pixels)
     }
 
+    /// A picture file that is built into the game.
+    pub fn add_picture(&mut self, bytes: &[u8]) -> Result<TextureId, String> {
+        let picture = image::load_from_memory(bytes).map_err(|e| e.to_string())?.to_rgba8();
+        Ok(self.create_texture(picture.width(), picture.height(), &picture))
+    }
+
     /// Many textures at once, each `(width, height, rgba)`, their mip chains
     /// built in parallel (see [`Renderer::create_textures`]).
     pub fn create_textures(&mut self, items: &[(u32, u32, &[u8])]) -> Vec<TextureId> {
@@ -2825,6 +2831,12 @@ impl Engine3D {
 
     pub fn create_texture(&mut self, width: u32, height: u32, pixels: &[u8]) -> TextureId {
         self.renderer.create_texture(width, height, pixels)
+    }
+
+    /// A picture file that is built into the game.
+    pub fn add_picture(&mut self, bytes: &[u8]) -> Result<TextureId, String> {
+        let picture = image::load_from_memory(bytes).map_err(|e| e.to_string())?.to_rgba8();
+        Ok(self.create_texture(picture.width(), picture.height(), &picture))
     }
 
     pub fn font_atlas(&self) -> &text::FontAtlas {
