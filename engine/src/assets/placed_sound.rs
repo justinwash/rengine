@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, SQRT_2, TAU};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use glam::Vec3;
@@ -9,6 +11,8 @@ const EAR_DELAY_SECONDS: f32 = 0.000_6;
 const OPEN_HZ: f32 = 20_000.0;
 const MUFFLED_HZ: f32 = 500.0;
 const CLOSE_METERS: f32 = 1.0;
+const STEER_FRAMES: usize = 8;
+const STEER_SECONDS: f32 = 0.02;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlacedSound {
@@ -61,10 +65,43 @@ impl PlacedSound {
     }
 }
 
+/// Where a sound that is still playing should be heard from.
+pub(crate) struct Steer {
+    pan: AtomicU32,
+    muffle: AtomicU32,
+}
+
+impl Steer {
+    pub(crate) fn new(sound: &PlacedSound) -> Arc<Self> {
+        let steer = Self {
+            pan: AtomicU32::new(0),
+            muffle: AtomicU32::new(0),
+        };
+        steer.set(sound);
+        Arc::new(steer)
+    }
+
+    pub(crate) fn set(&self, sound: &PlacedSound) {
+        let finite = |value: f32| if value.is_finite() { value } else { 0.0 };
+        let pan = finite(sound.pan).clamp(-1.0, 1.0);
+        let muffle = finite(sound.muffle).clamp(0.0, 1.0);
+        self.pan.store(pan.to_bits(), Ordering::Relaxed);
+        self.muffle.store(muffle.to_bits(), Ordering::Relaxed);
+    }
+
+    fn get(&self) -> [f32; 2] {
+        [&self.pan, &self.muffle].map(|value| f32::from_bits(value.load(Ordering::Relaxed)))
+    }
+}
+
 pub(crate) struct PlacedSource<S> {
     inner: S,
+    steer: Arc<Steer>,
+    /// Pan and muffle as heard now, on their way to what `steer` says.
+    at: [f32; 2],
+    until_steer: usize,
     gains: [f32; 2],
-    delays: [usize; 2],
+    delays: [f32; 2],
     past: VecDeque<f32>,
     smoothing: f32,
     smooth: f32,
@@ -78,31 +115,69 @@ where
     S::Item: rodio::Sample + Into<f32>,
 {
     pub(crate) fn new(inner: S, sound: &PlacedSound) -> Self {
-        let rate = inner.sample_rate().max(1) as f32;
-        let pan = if sound.pan.is_finite() {
-            sound.pan.clamp(-1.0, 1.0)
-        } else {
-            0.0
+        Self::steered(inner, Steer::new(sound))
+    }
+
+    pub(crate) fn steered(inner: S, steer: Arc<Steer>) -> Self {
+        let mut source = Self {
+            inner,
+            at: steer.get(),
+            steer,
+            until_steer: STEER_FRAMES,
+            gains: [1.0; 2],
+            delays: [0.0; 2],
+            past: VecDeque::new(),
+            smoothing: 1.0,
+            smooth: 0.0,
+            waiting: None,
+            tail: 0,
         };
+        source.place();
+        source.delays = source.delays.map(f32::trunc);
+        source.tail = source.delays[0].max(source.delays[1]) as usize;
+        source
+    }
+
+    fn place(&mut self) {
+        let [pan, muffle] = self.at;
+        let rate = self.inner.sample_rate().max(1) as f32;
         let angle = pan * FRAC_PI_4 * 0.85 + FRAC_PI_4;
-        let delay = |far: f32| (far.max(0.0) * EAR_DELAY_SECONDS * rate) as usize;
-        let delays = [delay(pan), delay(-pan)];
-        let muffle = sound.muffle.clamp(0.0, 1.0);
+        self.gains = [(FRAC_PI_2 - angle).sin() * SQRT_2, angle.sin() * SQRT_2];
+        self.delays = [pan, -pan].map(|far| far.max(0.0) * EAR_DELAY_SECONDS * rate);
         let cutoff = OPEN_HZ * (MUFFLED_HZ / OPEN_HZ).powf(muffle);
-        let smoothing = match muffle > 0.0 {
+        self.smoothing = match muffle > 0.0 {
             true => 1.0 - (-TAU * cutoff / rate).exp(),
             false => 1.0,
         };
-        Self {
-            inner,
-            gains: [(FRAC_PI_2 - angle).sin() * SQRT_2, angle.sin() * SQRT_2],
-            delays,
-            past: VecDeque::with_capacity(delays[0].max(delays[1]) + 1),
-            smoothing,
-            smooth: 0.0,
-            waiting: None,
-            tail: delays[0].max(delays[1]),
+    }
+
+    fn follow(&mut self) {
+        self.until_steer -= 1;
+        if self.until_steer > 0 {
+            return;
         }
+        self.until_steer = STEER_FRAMES;
+        let to = self.steer.get();
+        if to == self.at {
+            return;
+        }
+        let rate = self.inner.sample_rate().max(1) as f32;
+        let share = 1.0 - (-(STEER_FRAMES as f32) / (rate * STEER_SECONDS)).exp();
+        for (at, to) in self.at.iter_mut().zip(to) {
+            *at += (to - *at) * share;
+            if (to - *at).abs() < 1e-3 {
+                *at = to;
+            }
+        }
+        self.place();
+    }
+
+    fn ear(&self, side: usize) -> f32 {
+        let delay = self.delays[side];
+        let past = |frames: usize| self.past.get(frames).copied().unwrap_or(0.0);
+        let (whole, part) = (delay as usize, delay.fract());
+        let sample = past(whole) + (past(whole + 1) - past(whole)) * part;
+        sample * self.gains[side]
     }
 
     fn mono(&mut self) -> Option<f32> {
@@ -138,13 +213,12 @@ where
             }
             None => return None,
         };
+        self.follow();
         self.smooth += (sample - self.smooth) * self.smoothing;
         self.past.push_front(self.smooth);
-        self.past.truncate(self.delays[0].max(self.delays[1]) + 1);
-        let ear = |side: usize| {
-            self.past.get(self.delays[side]).copied().unwrap_or(0.0) * self.gains[side]
-        };
-        let (left, right) = (ear(0), ear(1));
+        let kept = EAR_DELAY_SECONDS * self.inner.sample_rate() as f32;
+        self.past.truncate(kept as usize + 2);
+        let (left, right) = (self.ear(0), self.ear(1));
         self.waiting = Some(right);
         Some(left)
     }
@@ -223,5 +297,23 @@ mod tests {
         let heard = |hz, sound| loudness(&ears(sound, note(hz))[0]);
         assert!(heard(8000.0, muffled) < heard(8000.0, PlacedSound::default()) * 0.2);
         assert!(heard(100.0, muffled) > heard(100.0, PlacedSound::default()) * 0.8);
+    }
+
+    #[test]
+    fn a_playing_sound_crosses_over_without_a_click() {
+        let hum: Vec<f32> = (0..48_000).map(|i| (i as f32 * TAU * 200.0 / 48_000.0).sin()).collect();
+        let step = |ear: &[f32]| ear.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        let placed = |pan| PlacedSound { pan, ..PlacedSound::default() };
+        let steady = step(&ears(placed(1.0), hum.clone())[1]);
+        let steer = Steer::new(&placed(-1.0));
+        let mut source = PlacedSource::steered(SamplesBuffer::new(1, 48_000, hum), steer.clone());
+        let mut out: Vec<f32> = source.by_ref().take(48_000).collect();
+        steer.set(&placed(1.0));
+        out.extend(source);
+        let [left, right]: [Vec<f32>; 2] =
+            [0, 1].map(|side| out.iter().skip(side).step_by(2).copied().collect());
+        assert!(loudness(&left[..20_000]) > loudness(&right[..20_000]) * 2.0);
+        assert!(loudness(&right[30_000..]) > loudness(&left[30_000..]) * 2.0);
+        assert!(step(&left).max(step(&right)) < steady * 1.5);
     }
 }

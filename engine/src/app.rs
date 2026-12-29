@@ -1228,6 +1228,19 @@ impl Engine {
         self.audio.play_loop_on_bus(bus, clip, volume, fade_in)
     }
 
+    pub fn play_loop_placed(
+        &self,
+        bus: AudioBus,
+        clip: &AudioClip,
+        sound: &PlacedSound,
+    ) -> Result<LoopId, AssetError> {
+        self.audio.play_loop_placed(bus, clip, sound)
+    }
+
+    pub fn move_loop(&self, id: LoopId, sound: &PlacedSound) {
+        self.audio.move_loop(id, sound);
+    }
+
     pub fn set_loop_volume(&self, id: LoopId, volume: f32, duration: f32, easing: Easing) {
         self.audio.set_loop_volume(id, volume, duration, easing);
     }
@@ -3052,6 +3065,19 @@ impl Engine3D {
         fade_in: f32,
     ) -> Result<LoopId, AssetError> {
         self.audio.play_loop_on_bus(bus, clip, volume, fade_in)
+    }
+
+    pub fn play_loop_placed(
+        &self,
+        bus: AudioBus,
+        clip: &AudioClip,
+        sound: &PlacedSound,
+    ) -> Result<LoopId, AssetError> {
+        self.audio.play_loop_placed(bus, clip, sound)
+    }
+
+    pub fn move_loop(&self, id: LoopId, sound: &PlacedSound) {
+        self.audio.move_loop(id, sound);
     }
 
     pub fn set_loop_volume(&self, id: LoopId, volume: f32, duration: f32, easing: Easing) {

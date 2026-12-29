@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 
 use crate::assets::audio_loop::{self, EmbeddedLoop, LoopPlan, LoopSettings, LoopingSource};
-use crate::assets::placed_sound::{PlacedSound, PlacedSource};
+use crate::assets::placed_sound::{PlacedSound, PlacedSource, Steer};
 use crate::assets::AssetError;
 use crate::math::tween::Easing;
 
@@ -97,6 +97,8 @@ struct ActiveLoop {
     fade: Option<ActiveFade>,
     /// Stop once `fade` reaches its end (a fade-out).
     stopping: bool,
+    /// Set for a loop heard from somewhere.
+    steer: Option<Arc<Steer>>,
 }
 
 struct ActiveSink {
@@ -454,8 +456,64 @@ impl AudioSystem {
                 easing: Easing::OutQuad,
             }),
             stopping: false,
+            steer: None,
         });
         Ok(id)
+    }
+
+    /// Loop `clip` from a direction until stopped. Call [`Self::move_loop`]
+    /// every frame to carry it along with whatever makes the sound.
+    pub fn play_loop_placed(
+        &self,
+        bus: AudioBus,
+        clip: &AudioClip,
+        sound: &PlacedSound,
+    ) -> Result<LoopId, AssetError> {
+        let id = LoopId(self.next_loop.get());
+        self.next_loop.set(id.0 + 1);
+        let source = self.decode_clip(clip)?;
+        if self.handle.is_none() && self.allow_headless_noop {
+            return Ok(id);
+        }
+        let plan = self.clips[clip.id.0].bed_plan();
+        let sink = self.new_sink(&clip.path)?;
+        let steer = Steer::new(sound);
+        let looping = LoopingSource::new(source, plan).convert_samples::<f32>();
+        sink.append(PlacedSource::steered(looping, steer.clone()));
+        self.loops.borrow_mut().push(ActiveLoop {
+            id,
+            active: ActiveSink {
+                bus,
+                sink,
+                base_volume: 0.0,
+            },
+            fade: None,
+            stopping: false,
+            steer: Some(steer),
+        });
+        self.move_loop(id, sound);
+        Ok(id)
+    }
+
+    /// Change where a loop from [`Self::play_loop_placed`] is heard from, and
+    /// its volume and speed. A loop that is fading out keeps its fade.
+    pub fn move_loop(&self, id: LoopId, sound: &PlacedSound) {
+        let mut loops = self.loops.borrow_mut();
+        let Some(looped) = loops.iter_mut().find(|l| l.id == id) else {
+            return;
+        };
+        if let Some(steer) = &looped.steer {
+            steer.set(sound);
+        }
+        if sound.speed.is_finite() {
+            looped.active.sink.set_speed(sound.speed.clamp(0.25, 4.0));
+        }
+        if !looped.stopping {
+            looped.fade = None;
+            looped.active.base_volume = sound.volume.max(0.0);
+            let volume = self.final_volume(looped.active.bus, looped.active.base_volume);
+            looped.active.sink.set_volume(volume);
+        }
     }
 
     /// Move a loop's volume to `volume` over `duration` seconds. Nothing
