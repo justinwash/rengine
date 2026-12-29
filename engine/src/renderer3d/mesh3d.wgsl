@@ -167,13 +167,20 @@ fn hash(at: vec2<f32>) -> f32 {
     return fract((p.x + p.y) * p.z);
 }
 
+fn corner_hashes(cell: vec2<f32>) -> vec4<f32> {
+    let x = fract((cell.x + vec4<f32>(0.0, 1.0, 0.0, 1.0)) * 0.1031);
+    let y = fract((cell.y + vec4<f32>(0.0, 0.0, 1.0, 1.0)) * 0.1031);
+    let lift = x * (y + 33.33) + y * (x + 33.33) + x * (x + 33.33);
+    return fract((x + y + 2.0 * lift) * (x + lift));
+}
+
 fn noise(at: vec2<f32>) -> f32 {
     let cell = floor(at);
     let f = at - cell;
     let w = f * f * (3.0 - 2.0 * f);
-    let low = mix(hash(cell), hash(cell + vec2<f32>(1.0, 0.0)), w.x);
-    let high = mix(hash(cell + vec2<f32>(0.0, 1.0)), hash(cell + vec2<f32>(1.0, 1.0)), w.x);
-    return mix(low, high, w.y);
+    let corners = corner_hashes(cell);
+    let sides = mix(corners.xz, corners.yw, w.x);
+    return mix(sides.x, sides.y, w.y);
 }
 
 // 1 where detail this big can still be seen, 0 where it would only flicker.
@@ -416,12 +423,19 @@ fn finish(in: VertexOutput, n: vec3<f32>) -> vec4<f32> {
             place = at + in.flat_at.zw;
         }
         let step = max(pixel, 0.002);
-        let here = relief(material, place, pixel);
-        let there = relief(material, place + vec2<f32>(step, 0.0), pixel);
-        let above = relief(material, place + vec2<f32>(0.0, step), pixel);
-        let slope = vec2<f32>(there.height - here.height, above.height - here.height) / step;
+        var here = 0.0;
+        var slope = vec2<f32>(0.0);
+        for (var i = 0u; i < 3u; i++) {
+            let aside_by = vec2<f32>(f32(i == 1u), f32(i == 2u));
+            let spot = relief(material, place + aside_by * step, pixel);
+            if i == 0u {
+                here = spot.height;
+                shade = spot.shade;
+            } else {
+                slope += aside_by * (spot.height - here) / step;
+            }
+        }
         bent -= t * clamp(slope.x, -1.5, 1.5) + b * clamp(slope.y, -1.5, 1.5);
-        shade = here.shade;
     }
     if bevel > 0.0 {
         let from_edge = in.flat_at.zw - abs(at);

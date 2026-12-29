@@ -4,6 +4,7 @@ use super::post::{PostPipelines, PostTextures, HDR};
 use super::{DrawCmd3D, Frame3D, Lamp3D, RawPart, SunShadows, Surface3D, MAX_FOOT_SHADOWS, MAX_LAMPS};
 use crate::assets::Color;
 use glam::{Mat4, Quat, Vec3};
+use std::sync::LazyLock;
 
 const INITIAL_VERTICES: usize = 4096;
 const INITIAL_INDICES: usize = 8192;
@@ -372,8 +373,10 @@ pub(super) fn texture(
         .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
+type Later<T> = LazyLock<T, Box<dyn FnOnce() -> T + Send>>;
+
 pub(crate) struct WorldRenderer {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: Later<wgpu::RenderPipeline>,
     sky_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     camera_layout: wgpu::BindGroupLayout,
@@ -381,6 +384,12 @@ pub(crate) struct WorldRenderer {
     post: PostPipelines,
     air: AirPipelines,
     meshes: Vec<GpuMesh>,
+}
+
+impl Drop for WorldRenderer {
+    fn drop(&mut self) {
+        LazyLock::force(&self.pipeline);
+    }
 }
 
 impl WorldRenderer {
@@ -438,49 +447,62 @@ impl WorldRenderer {
                 immediate_size: 0,
             });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh3d_pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[V3::desc(), Instance::desc()],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview_mask: None,
-            cache: None,
+        let compiling = std::thread::spawn({
+            let (device, shader, layout) = (device.clone(), shader.clone(), pipeline_layout.clone());
+            move || {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("mesh3d_pipeline"),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_main"),
+                        buffers: &[V3::desc(), Instance::desc()],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("fs_main"),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: HDR,
+                            blend: Some(wgpu::BlendState::REPLACE),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        strip_index_format: None,
+                        front_face: wgpu::FrontFace::Ccw,
+                        cull_mode: Some(wgpu::Face::Back),
+                        polygon_mode: wgpu::PolygonMode::Fill,
+                        unclipped_depth: false,
+                        conservative: false,
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth32Float,
+                        depth_write_enabled: true,
+                        depth_compare: wgpu::CompareFunction::Less,
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: SAMPLES,
+                        mask: !0,
+                        alpha_to_coverage_enabled: false,
+                    },
+                    multiview_mask: None,
+                    cache: None,
+                })
+            }
         });
+        let pipeline: Later<wgpu::RenderPipeline> =
+            LazyLock::new(Box::new(move || compiling.join().expect("compiling the mesh shader")));
+
+        let air = std::thread::spawn({
+            let (device, camera_layout) = (device.clone(), camera_layout.clone());
+            move || AirPipelines::new(&device, &camera_layout, SAMPLES)
+        });
+        let post = PostPipelines::new(device, format);
 
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky3d_pipeline"),
@@ -544,13 +566,13 @@ impl WorldRenderer {
         });
 
         Self {
-            air: AirPipelines::new(device, &camera_layout, SAMPLES),
+            air: air.join().expect("compiling the air shaders"),
             pipeline,
             sky_pipeline,
             shadow_pipeline,
             camera_layout,
             shadow_layout,
-            post: PostPipelines::new(device, format),
+            post,
             meshes: Vec::new(),
         }
     }
