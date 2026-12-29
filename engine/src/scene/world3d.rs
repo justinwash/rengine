@@ -8,7 +8,7 @@ use super::data2d::parse_srgb_color;
 use super::shapes3d::{BlockMeshes, BlockShape};
 use super::{EditorSceneDocument, EditorSceneNode, EditorSceneNodeKind};
 use crate::assets::{AssetError, Color};
-use crate::renderer3d::{Camera3D, DrawCmd3D, Frame3D, Lamp3D, SunShadows, Vertex3D};
+use crate::renderer3d::{Camera3D, DrawCmd3D, Frame3D, Lamp3D, Look3D, SunShadows, Vertex3D};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct EditorTransform3D {
@@ -90,6 +90,10 @@ impl SceneNode3D {
             Some("false" | "0" | "no") => false,
             _ => default,
         }
+    }
+
+    pub fn glow(&self) -> f32 {
+        self.number("glow", self.flag("glow", false) as u8 as f32)
     }
 
     pub fn color(&self, key: &str, default: Color) -> Color {
@@ -262,6 +266,13 @@ impl SceneWorld3D {
             frame.ground_color = sun
                 .property("ground_color")
                 .map(|_| sun.color("ground_color", Color::WHITE));
+            let plain = Look3D::default();
+            frame.look = Look3D {
+                bloom: sun.number("bloom", plain.bloom),
+                bloom_from: sun.number("bloom_from", plain.bloom_from),
+                soft_highlights: sun.flag("soft_highlights", plain.soft_highlights),
+                saturation: sun.number("saturation", plain.saturation),
+            };
             let radius = sun.number("shadows", 0.0);
             frame.shadows = (radius > 0.0).then_some(SunShadows {
                 center: sun.position,
@@ -305,7 +316,7 @@ impl SceneWorld3D {
                     .with_rotation(block.rotation)
                     .with_scale(block.size)
                     .with_tint(block.block_color())
-                    .with_glow(block.flag("glow", false) as u8 as f32),
+                    .with_glow(block.glow()),
             );
         }
     }

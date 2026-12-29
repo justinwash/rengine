@@ -21,6 +21,14 @@ fn the_scene_shows_up_the_right_way_round() {
     let ground = at(0.5, 0.8);
     assert!(sky[2] > sky[0], "sky should be on top: {sky:?}");
     assert!(ground[1] > ground[2], "grass should be below: {ground:?}");
+    let lantern = picture
+        .enumerate_pixels()
+        .max_by_key(|(_, _, p)| p.0[0] as u32 + p.0[1] as u32 + p.0[2] as u32)
+        .map(|(x, _, _)| x as f32 / picture.width() as f32);
+    assert!(
+        lantern.is_some_and(|x| (0.3..0.7).contains(&x)),
+        "the lantern should be the brightest thing: {lantern:?}"
+    );
     let darkest_grass = picture
         .enumerate_pixels()
         .filter(|(_, y, p)| *y > picture.height() / 2 && p.0[1] > p.0[0] && p.0[0] > p.0[2])

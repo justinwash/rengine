@@ -12,6 +12,7 @@ struct Uniforms {
     ambient:     vec4<f32>,
     ground:      vec4<f32>,
     settings:    vec4<f32>,
+    eye:         vec4<f32>,
     lamps:       array<Lamp, 32>,
     foot_shadows: array<vec4<f32>, 8>,
 };
@@ -30,7 +31,7 @@ struct VertexInput {
     @location(6) model_3:  vec4<f32>,
     @location(7) rotation: vec4<f32>,
     @location(8) tint:     vec4<f32>,
-    @location(9) glow:     f32,
+    @location(9) glow:     vec2<f32>,
 };
 
 struct VertexOutput {
@@ -38,7 +39,7 @@ struct VertexOutput {
     @location(0)       world_normal:  vec3<f32>,
     @location(1)       color:         vec4<f32>,
     @location(2)       world:         vec3<f32>,
-    @location(3)       glow:          f32,
+    @location(3)       glow:          vec2<f32>,
 };
 
 fn placed(in: VertexInput) -> vec4<f32> {
@@ -119,6 +120,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let diffuse = u.light_color.rgb * u.light_color.a * ndotl * sunlit(in.world, n);
     let ambient = mix(u.ground.rgb, u.ambient.rgb, n.y * 0.5 + 0.5) * u.ambient.a;
     let light = diffuse + (ambient + lamplight(in.world, n)) * underfoot(in.world, n);
-    let lit = in.color.rgb * mix(light, vec3<f32>(1.0), in.glow);
+    let glow = in.glow.x;
+    let shine = mix(light, vec3<f32>(1.0), min(glow, 1.0)) + max(glow - 1.0, 0.0);
+    let edge = 1.0 - max(dot(n, normalize(u.eye.xyz - in.world)), 0.0);
+    let lit = in.color.rgb * (shine + in.glow.y * edge * edge * edge);
     return vec4<f32>(lit, in.color.a);
 }

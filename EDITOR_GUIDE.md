@@ -137,10 +137,10 @@ A scene turns 3D as soon as one of its nodes has a `transform3d`, so adding a Bl
 
 3D node kinds:
 
-- **Block3D**: a solid shape that fills its size. `color` is `r,g,b`, and `shape` is `box`, `cylinder`, `ball`, `cone`, `wedge` (a ramp, high at its -Z end) or `gable` (a roof with its ridge along X). Set `glow` to `true` for something that shines: it ignores the lighting and casts no shadow.
+- **Block3D**: a solid shape that fills its size. `color` is `r,g,b`, and `shape` is `box`, `cylinder`, `ball`, `cone`, `wedge` (a ramp, high at its -Z end) or `gable` (a roof with its ridge along X). Set `glow` to `true` for something that shines: it ignores the lighting and casts no shadow. A number such as `2` makes it brighter than white, which shows once the sun has `bloom`.
 - **Spawn3D**: a place to put a player. Its position is at the feet.
 - **Volume3D**: an area with no surface, drawn as an outline.
-- **Light3D**: the sun. Its rotation is the direction it shines in, with `color`, `energy`, `ambient` and `ambient_color`. `ground_color` tints the light that comes from below, so undersides and tops look different. `shadows` turns on sun shadows within that many meters of the node, so place it in the middle of the map and pick a number that just covers it. Smaller is sharper.
+- **Light3D**: the sun. Its rotation is the direction it shines in, with `color`, `energy`, `ambient` and `ambient_color`. `ground_color` tints the light that comes from below, so undersides and tops look different. `shadows` turns on sun shadows within that many meters of the node, so place it in the middle of the map and pick a number that just covers it. Smaller is sharper. Three more set the finish of the whole picture: `bloom` (0.1 is a good start) makes anything brighter than white spill light around it, `soft_highlights` set to `true` keeps color in bright spots, and `saturation` makes colors stronger above 1.
 - **Lamp3D**: lights the box you give it, brightest at the middle, and stops at the edges, so a lamp the size of a room doesn't leak through the walls. It has `color`, `energy` and `fade`, the distance past the box over which it dies out (0.25 m unless set; use a few meters outdoors). The first 32 in a scene count. It casts no shadows; add a glowing Block3D if the source should be seen.
 - **Camera3D**: a view, with `fov`.
 - **Group**: moves and turns everything under it.

@@ -1,5 +1,6 @@
 pub mod camera;
 pub mod mesh;
+mod post;
 mod world;
 
 pub use camera::Camera3D;
@@ -28,6 +29,7 @@ pub struct DrawCmd3D {
     pub scale: Vec3,
     pub tint: Color,
     pub glow: f32,
+    pub rim: f32,
 }
 
 impl DrawCmd3D {
@@ -39,6 +41,7 @@ impl DrawCmd3D {
             scale: Vec3::ONE,
             tint: Color::WHITE,
             glow: 0.0,
+            rim: 0.0,
         }
     }
 
@@ -59,6 +62,11 @@ impl DrawCmd3D {
 
     pub fn with_glow(mut self, glow: f32) -> Self {
         self.glow = glow;
+        self
+    }
+
+    pub fn with_rim(mut self, rim: f32) -> Self {
+        self.rim = rim;
         self
     }
 
@@ -124,9 +132,29 @@ pub struct FootShadow {
 
 pub const MAX_FOOT_SHADOWS: usize = 8;
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look3D {
+    pub bloom: f32,
+    pub bloom_from: f32,
+    pub soft_highlights: bool,
+    pub saturation: f32,
+}
+
+impl Default for Look3D {
+    fn default() -> Self {
+        Self {
+            bloom: 0.0,
+            bloom_from: 1.0,
+            soft_highlights: false,
+            saturation: 1.0,
+        }
+    }
+}
+
 pub(crate) struct RawPart {
     pub indices: std::ops::Range<u32>,
     pub glow: f32,
+    pub rim: f32,
 }
 
 pub struct Frame3D {
@@ -142,6 +170,7 @@ pub struct Frame3D {
     pub shadows: Option<SunShadows>,
     pub lamps: Vec<Lamp3D>,
     pub foot_shadows: Vec<FootShadow>,
+    pub look: Look3D,
     pub(crate) draws: Vec<DrawCmd3D>,
     pub(crate) new_meshes: Vec<(MeshId, Vec<V3>, Vec<u32>)>,
 
@@ -169,6 +198,7 @@ impl Frame3D {
             shadows: None,
             lamps: Vec::new(),
             foot_shadows: Vec::new(),
+            look: Look3D::default(),
             draws: Vec::with_capacity(256),
             new_meshes: Vec::new(),
             raw_verts: Vec::new(),
@@ -201,14 +231,21 @@ impl Frame3D {
     }
 
     pub fn draw_raw(&mut self, vertices: &[V3], indices: &[u32]) {
-        self.draw_raw_glowing(vertices, indices, 0.0);
+        self.draw_raw_glowing(vertices, indices, 0.0, 0.0);
     }
 
-    pub fn draw_raw_glowing(&mut self, vertices: &[V3], indices: &[u32], glow: f32) {
+    pub fn draw_raw_glowing(
+        &mut self,
+        vertices: &[V3],
+        indices: &[u32],
+        glow: f32,
+        rim: f32,
+    ) {
         let start = self.raw_idxs.len() as u32;
         self.raw_parts.push(RawPart {
             indices: start..start + indices.len() as u32,
             glow,
+            rim,
         });
         let base = self.raw_verts.len() as u32;
         self.raw_verts.extend_from_slice(vertices);
@@ -522,7 +559,7 @@ impl Renderer3D {
             self.surface_config.height = height;
             self.surface.configure(&self.device, &self.surface_config);
             if self.offscreen.is_none() {
-                self.view.resize(&self.device, width, height);
+                self.world.resize(&self.device, &mut self.view, width, height);
             }
         }
     }
@@ -697,7 +734,7 @@ impl Renderer3D {
     }
 
     pub fn init_offscreen(&mut self, width: u32, height: u32, scale_mode: ScaleMode) {
-        self.view.resize(&self.device, width, height);
+        self.world.resize(&self.device, &mut self.view, width, height);
 
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen_target_3d"),

@@ -1,4 +1,5 @@
 use super::mesh::{MeshId, Vertex3D as V3};
+use super::post::{PostPipelines, PostTextures, HDR};
 use super::{DrawCmd3D, Frame3D, Lamp3D, RawPart, SunShadows, MAX_FOOT_SHADOWS, MAX_LAMPS};
 use crate::assets::Color;
 use glam::{Mat4, Quat, Vec3};
@@ -16,11 +17,11 @@ struct Instance {
     model: [[f32; 4]; 4],
     rotation: [f32; 4],
     tint: [f32; 4],
-    glow: f32,
+    glow: [f32; 2],
 }
 
 impl Instance {
-    fn new(model: Mat4, rotation: Quat, tint: Color, glow: f32) -> Self {
+    fn new(model: Mat4, rotation: Quat, tint: Color, glow: [f32; 2]) -> Self {
         Self {
             model: model.to_cols_array_2d(),
             rotation: rotation.to_array(),
@@ -37,7 +38,7 @@ impl Instance {
             6 => Float32x4,
             7 => Float32x4,
             8 => Float32x4,
-            9 => Float32,
+            9 => Float32x2,
         ];
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
@@ -96,6 +97,7 @@ struct Uniforms {
     ambient: [f32; 4],
     ground: [f32; 4],
     settings: [f32; 4],
+    eye: [f32; 4],
     lamps: [LampUniform; MAX_LAMPS],
     foot_shadows: [[f32; 4]; MAX_FOOT_SHADOWS],
 }
@@ -139,6 +141,7 @@ impl Uniforms {
                 frame.lamps.len().min(MAX_LAMPS) as f32,
                 frame.foot_shadows.len().min(MAX_FOOT_SHADOWS) as f32,
             ],
+            eye: frame.camera.position.extend(0.0).to_array(),
             lamps,
             foot_shadows,
         }
@@ -258,23 +261,24 @@ pub(crate) struct WorldView {
     instances: StreamBuffer,
     screen: ScreenTextures,
     shadow: ShadowMap,
-    format: wgpu::TextureFormat,
     size: (u32, u32),
 }
 
 struct ScreenTextures {
+    post: PostTextures,
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
 }
 
 impl ScreenTextures {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: (u32, u32)) -> Self {
+    fn new(device: &wgpu::Device, post: &PostPipelines, size: (u32, u32)) -> Self {
         let screen = |label, format| {
             let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
             texture(device, label, format, size, SAMPLES, usage)
         };
         Self {
-            color: screen("world_color_texture", format),
+            post: post.textures(device, size),
+            color: screen("world_color_texture", HDR),
             depth: screen("depth_texture", wgpu::TextureFormat::Depth32Float),
         }
     }
@@ -326,20 +330,7 @@ impl ShadowMap {
     }
 }
 
-impl WorldView {
-    pub(crate) fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) -> bool {
-        let format = self.format;
-        let size = (width.max(1), height.max(1));
-        let changed = size != self.size;
-        if changed {
-            self.screen = ScreenTextures::new(device, format, size);
-            self.size = size;
-        }
-        changed
-    }
-}
-
-fn texture(
+pub(super) fn texture(
     device: &wgpu::Device,
     label: &str,
     format: wgpu::TextureFormat,
@@ -370,7 +361,7 @@ pub(crate) struct WorldRenderer {
     shadow_pipeline: wgpu::RenderPipeline,
     camera_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
-    format: wgpu::TextureFormat,
+    post: PostPipelines,
     meshes: Vec<GpuMesh>,
 }
 
@@ -442,7 +433,7 @@ impl WorldRenderer {
                 module: &shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format,
+                    format: HDR,
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -508,7 +499,7 @@ impl WorldRenderer {
             shadow_pipeline,
             camera_layout,
             shadow_layout,
-            format,
+            post: PostPipelines::new(device, format),
             meshes: Vec::new(),
         }
     }
@@ -540,11 +531,26 @@ impl WorldRenderer {
                 INITIAL_INSTANCES * std::mem::size_of::<Instance>(),
                 wgpu::BufferUsages::VERTEX,
             ),
-            screen: ScreenTextures::new(device, self.format, size),
+            screen: ScreenTextures::new(device, &self.post, size),
             shadow: ShadowMap::new(device, &self.shadow_layout, 1),
-            format: self.format,
             size,
         }
+    }
+
+    pub(crate) fn resize(
+        &self,
+        device: &wgpu::Device,
+        view: &mut WorldView,
+        width: u32,
+        height: u32,
+    ) -> bool {
+        let size = (width.max(1), height.max(1));
+        let changed = size != view.size;
+        if changed {
+            view.screen = ScreenTextures::new(device, &self.post, size);
+            view.size = size;
+        }
+        changed
     }
 
     pub(crate) fn create_mesh(
@@ -592,7 +598,7 @@ impl WorldRenderer {
         let mut instances: Vec<Instance> = frame
             .raw_parts
             .iter()
-            .map(|part| Instance::new(Mat4::IDENTITY, Quat::IDENTITY, Color::WHITE, part.glow))
+            .map(|part| Instance::new(Mat4::IDENTITY, Quat::IDENTITY, Color::WHITE, [part.glow, part.rim]))
             .collect();
         let world = self.batch(&frame.draws, Mat4::IDENTITY, &mut instances);
         let world_from_view = frame.camera.view_matrix().inverse();
@@ -629,7 +635,6 @@ impl WorldRenderer {
                 encoder,
                 view,
                 &view.camera,
-                target,
                 "mesh3d_pass",
                 wgpu::LoadOp::Clear(frame.clear_color.to_wgpu()),
                 viewmodel.is_empty(),
@@ -648,13 +653,15 @@ impl WorldRenderer {
                 encoder,
                 view,
                 &view.viewmodel,
-                target,
                 "mesh3d_viewmodel_pass",
                 wgpu::LoadOp::Load,
                 true,
             );
             self.draw_batches(&mut pass, viewmodel.iter());
         }
+
+        self.post
+            .encode(queue, encoder, &view.screen.post, &frame.look, target);
     }
 
     fn pass<'e>(
@@ -662,7 +669,6 @@ impl WorldRenderer {
         encoder: &'e mut wgpu::CommandEncoder,
         view: &WorldView,
         camera: &CameraBinding,
-        target: &wgpu::TextureView,
         label: &str,
         load: wgpu::LoadOp<wgpu::Color>,
         last: bool,
@@ -671,7 +677,7 @@ impl WorldRenderer {
             label: Some(label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &view.screen.color,
-                resolve_target: last.then_some(target),
+                resolve_target: last.then_some(&view.screen.post.picture),
                 ops: wgpu::Operations {
                     load,
                     store: if last {
@@ -744,7 +750,7 @@ impl WorldRenderer {
                 parent * cmd.transform_matrix(),
                 parent_rotation * cmd.rotation,
                 cmd.tint,
-                cmd.glow,
+                [cmd.glow, cmd.rim],
             ));
             match batches.last_mut() {
                 Some(last) if last.mesh == cmd.mesh.0 && last.glow == cmd.glow => {

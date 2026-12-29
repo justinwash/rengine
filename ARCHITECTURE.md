@@ -770,9 +770,19 @@ One shader file holds the world pass (`vs_main`, `fs_main`) and the shadow pass 
 - **Lamps:** up to 32 `Lamp3D` boxes. Each lights only what is inside its box and fades out just past its edge.
 - **Foot shadows:** up to 8 soft round shadows that ground characters where the sun does not reach. They weaken as the character leaves the floor.
 
-`DrawCmd3D::with_glow(1.0)` skips all of that, shows its own colour and casts no shadow. Smaller values mix the two, which keeps characters readable in dark corners; `draw_raw_glowing` does the same for inline geometry.
+`DrawCmd3D::with_glow(1.0)` skips all of that, shows its own colour and casts no shadow. Smaller values mix the two, which keeps characters readable in dark corners; `draw_raw_glowing` does the same for inline geometry. Values above 1 are brighter than white, which only shows with bloom on. `with_rim` lights the edges of a mesh, so a character stands out from what is behind it.
 
 The world and viewmodel are drawn with four samples per pixel and resolved into the target. Viewmodel meshes are placed in the world in front of the main camera, so a weapon gets the light of the room it is carried through.
+
+### 5.4.1 Finishing the picture
+
+The world is drawn into a 16-bit float picture (`post.rs`, `post3d.wgsl`), then copied to the target with the settings in `Frame3D::look`:
+
+- **`bloom`** adds a blur of everything brighter than `bloom_from`. It is made in six halving steps and added back up, and skipped when 0.
+- **`soft_highlights`** bends bright colors toward 1 without changing anything below 0.7.
+- **`saturation`** is applied before that.
+
+The defaults change nothing. Canvases are drawn afterwards, so a HUD is never affected.
 
 ### 5.5 Mesh Primitives ([`cube_mesh`](https://github.com/justinwash/rengine/blob/master/engine/src/renderer3d/mesh.rs#L54), [`floor_quad`](https://github.com/justinwash/rengine/blob/master/engine/src/renderer3d/mesh.rs#L107), [`wall_quad`](https://github.com/justinwash/rengine/blob/master/engine/src/renderer3d/mesh.rs#L123))
 
