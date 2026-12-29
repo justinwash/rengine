@@ -6,6 +6,7 @@ pub mod input;
 
 pub mod canvas;
 pub mod debug;
+mod film;
 pub mod layout;
 pub mod particle;
 pub mod renderer;

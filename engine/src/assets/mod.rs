@@ -8,7 +8,7 @@ pub mod pixelart;
 pub mod placed_sound;
 pub mod spritesheet;
 
-pub(crate) use audio::AudioSystem;
+pub(crate) use audio::{AudioSystem, FILM_CHANNELS, FILM_SAMPLE_RATE};
 pub use audio::{AudioBus, AudioClip, AudioId, LoopId};
 pub use color::Color;
 pub use placed_sound::PlacedSound;

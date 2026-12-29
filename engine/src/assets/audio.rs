@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use rodio::dynamic_mixer::{self, DynamicMixer, DynamicMixerController};
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 
 use crate::assets::audio_loop::{self, EmbeddedLoop, LoopPlan, LoopSettings, LoopingSource};
@@ -167,6 +168,16 @@ pub(crate) struct AudioSystem {
     next_loop: Cell<u64>,
     silent: bool,
     allow_headless_noop: bool,
+    recorder: Option<Recorder>,
+}
+
+pub(crate) const FILM_CHANNELS: u16 = 2;
+pub(crate) const FILM_SAMPLE_RATE: u32 = 48_000;
+
+/// Takes the place of the speakers, for a run that is being filmed.
+struct Recorder {
+    input: Arc<DynamicMixerController<f32>>,
+    output: RefCell<DynamicMixer<f32>>,
 }
 
 impl AudioSystem {
@@ -195,7 +206,35 @@ impl AudioSystem {
             next_loop: Cell::new(0),
             silent: headless,
             allow_headless_noop: headless,
+            recorder: None,
         }
+    }
+
+    /// Mixes everything for [`Self::record`] and plays nothing out loud.
+    pub fn recording() -> Self {
+        let (input, output) = dynamic_mixer::mixer(FILM_CHANNELS, FILM_SAMPLE_RATE);
+        Self {
+            _stream: None,
+            handle: None,
+            master_volume: Cell::new(1.0),
+            silent: false,
+            allow_headless_noop: false,
+            recorder: Some(Recorder {
+                input,
+                output: RefCell::new(output),
+            }),
+            ..Self::new(true)
+        }
+    }
+
+    /// The next `count` samples of the mix, channels taking turns.
+    pub fn record(&self, count: usize) -> Vec<f32> {
+        let Some(recorder) = &self.recorder else {
+            return Vec::new();
+        };
+        let mut output = recorder.output.borrow_mut();
+        // The mixer says it is over whenever nothing is playing.
+        (0..count).map(|_| output.next().unwrap_or(0.0)).collect()
     }
 
     pub fn register_clip(&mut self, path: PathBuf, bytes: Arc<[u8]>) -> AudioClip {
@@ -915,6 +954,11 @@ impl AudioSystem {
     }
 
     fn new_sink(&self, path: &Path) -> Result<Sink, AssetError> {
+        if let Some(recorder) = &self.recorder {
+            let (sink, sound) = Sink::new_idle();
+            recorder.input.add(sound);
+            return Ok(sink);
+        }
         let handle = self
             .handle
             .as_ref()
@@ -982,6 +1026,27 @@ mod tests {
         assert!(audio.cache.is_empty());
         assert!(audio.clips[clip.id.0].bytes.is_empty());
     }
+
+    #[test]
+    fn a_recording_holds_what_was_played() {
+        use super::{AudioBus, FILM_SAMPLE_RATE};
+        let mut audio = AudioSystem::recording();
+        let mut wav = b"RIFF\x00\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00".to_vec();
+        wav.extend(FILM_SAMPLE_RATE.to_le_bytes());
+        wav.extend((FILM_SAMPLE_RATE * 2).to_le_bytes());
+        wav.extend(b"\x02\x00\x10\x00data");
+        wav.extend(9600u32.to_le_bytes());
+        wav.extend(16000i16.to_le_bytes().repeat(4800));
+        let clip = audio.register_clip(PathBuf::from("tone.wav"), Arc::from(wav.as_slice()));
+
+        assert!(audio.record(1600).iter().all(|sample| *sample == 0.0));
+        audio.play_on_bus(AudioBus::Ui, &clip, 0.5).unwrap();
+        let loudest = audio.record(9600).into_iter().fold(0.0, f32::max);
+        assert!((0.1..0.5).contains(&loudest), "{loudest}");
+        audio.record(48_000);
+        assert!(audio.record(1600).iter().all(|sample| *sample == 0.0));
+    }
+
     #[test]
     fn get_clip_resolves_a_registered_bundle_by_path() {
         let mut audio = AudioSystem::new(true);

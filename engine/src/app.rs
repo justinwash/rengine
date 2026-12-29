@@ -18,6 +18,7 @@ use crate::assets::{
 };
 use crate::canvas;
 use crate::debug::{self, DebugCommand, DebugLogLevel, DebugOverlayInfo, DebugUiState};
+use crate::film;
 use crate::input::{ActionMap, GamepadAssignMode, GamepadSystem, InputState};
 use crate::math::tween::Easing;
 use crate::math::{Rng, TimeState};
@@ -3344,6 +3345,7 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
     if config.fullscreen && !headless {
         window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
     }
+    let film_path = film::wanted().filter(|_| headless);
     let mut limiter = FrameLimiter::new(config.max_fps);
     let gpu_lost = std::rc::Rc::new(std::cell::Cell::new(false));
     let gpu_lost_in_loop = gpu_lost.clone();
@@ -3352,7 +3354,10 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
         window: window.clone(),
         renderer,
         assets: AssetPipeline::default(),
-        audio: AudioSystem::new(config.headless),
+        audio: match film_path {
+            Some(_) => AudioSystem::recording(),
+            None => AudioSystem::new(headless),
+        },
         input: InputState::new(),
         time: TimeState::new(),
         window_width,
@@ -3378,6 +3383,14 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
     let mut game = G::new(&mut engine);
 
     if headless {
+        let mut film = match film_path {
+            Some(path) => Some(film::Film::new(path, engine.time.fixed_dt())?),
+            None => None,
+        };
+        let mut play_script = PlayScript::from_env();
+        // A 3D game's screens keep no record of where their nodes were drawn,
+        // so `@node` targets find nothing here.
+        let nodes = Frame::new();
         loop {
             engine.time.tick();
             engine.reload_assets_if_changed();
@@ -3385,27 +3398,34 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
             while engine.time.consume_fixed_step() {
                 game.fixed_update(&engine);
             }
+            let shot = play_script
+                .as_mut()
+                .and_then(|script| script.step(&mut engine.input, &nodes));
             let mut headless_frame = Frame3D::new(engine.game_size(), &engine.renderer.fonts[..]);
             game.update(&engine, &mut headless_frame);
-            if game.should_exit() {
-                if let Some(path) = &headless_capture_path {
-                    game.render(&engine, &mut headless_frame);
-                    let captured = engine
-                        .renderer
-                        .capture_frame_rgba(&mut headless_frame)
-                        .map_err(|error| format!("failed to capture headless frame: {error}"))?;
-                    if let Some(parent) = path.parent() {
-                        if !parent.as_os_str().is_empty() {
-                            std::fs::create_dir_all(parent)?;
-                        }
+            let last = game.should_exit() || play_script.as_ref().is_some_and(PlayScript::finished);
+            let pictures = [shot.as_ref(), headless_capture_path.as_ref().filter(|_| last)];
+            if film.is_some() || pictures.iter().any(Option::is_some) {
+                game.render(&engine, &mut headless_frame);
+                let captured = engine
+                    .renderer
+                    .capture_frame_rgba(&mut headless_frame)
+                    .map_err(|error| format!("failed to capture headless frame: {error}"))?;
+                let (width, height) = (captured.width, captured.height);
+                for path in pictures.into_iter().flatten() {
+                    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        std::fs::create_dir_all(parent)?;
                     }
-                    image::save_buffer(
-                        path,
-                        &captured.rgba8,
-                        captured.width,
-                        captured.height,
-                        image::ColorType::Rgba8,
-                    )?;
+                    image::save_buffer(path, &captured.rgba8, width, height, image::ColorType::Rgba8)?;
+                }
+                if let Some(film) = &mut film {
+                    film.add_picture(&captured.rgba8, width, height)?;
+                    film.add_sound(&engine.audio.record(film.samples_due()))?;
+                }
+            }
+            if last {
+                if let Some(film) = film.take() {
+                    film.finish()?;
                 }
                 return Ok(());
             }
