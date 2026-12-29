@@ -171,6 +171,7 @@ fn marker_color(kind: SceneNodeKind) -> Color {
         SceneNodeKind::Spawn3d => Color::from_srgb8(92, 190, 232, 255),
         SceneNodeKind::Light3d => Color::from_srgb8(250, 214, 96, 255),
         SceneNodeKind::Camera3d => Color::from_srgb8(176, 132, 232, 255),
+        SceneNodeKind::Lamp3d => Color::from_srgb8(255, 170, 80, 255),
         SceneNodeKind::Volume3d => Color::from_srgb8(110, 214, 140, 255),
         _ => Color::from_srgb8(168, 176, 188, 255),
     }
@@ -598,7 +599,7 @@ impl RengineNativeEditor {
         let tab = self.active_scene_tab_mut();
         if let Some(node) = tab.scene.node_mut(node_id) {
             let resting = match node.kind {
-                SceneNodeKind::Block3d | SceneNodeKind::Volume3d => 0.5,
+                SceneNodeKind::Block3d | SceneNodeKind::Volume3d | SceneNodeKind::Lamp3d => 0.5,
                 SceneNodeKind::Light3d | SceneNodeKind::Camera3d => 3.0,
                 _ => 0.0,
             };
@@ -752,7 +753,11 @@ impl RengineNativeEditor {
             } else {
                 (1.0, marker_color(node.kind))
             };
-            eye.outline(canvas, &body(node), width, color);
+            if node.kind == SceneNodeKind::Lamp3d {
+                eye.outline(canvas, node, width, color);
+            } else {
+                eye.outline(canvas, &body(node), width, color);
+            }
         }
 
         if let Some(node) = self.primary_3d() {
@@ -831,7 +836,10 @@ impl RengineNativeEditor {
 }
 
 fn size_handles(node: &SceneNode3D) -> Vec<(usize, f32, Vec3, Vec3)> {
-    if !matches!(node.kind, SceneNodeKind::Block3d | SceneNodeKind::Volume3d) {
+    if !matches!(
+        node.kind,
+        SceneNodeKind::Block3d | SceneNodeKind::Volume3d | SceneNodeKind::Lamp3d
+    ) {
         return Vec::new();
     }
     (0..3)
@@ -849,7 +857,10 @@ fn bounds(nodes: &[SceneNode3D]) -> (Vec3, f32) {
         .filter(|node| {
             !matches!(
                 node.kind,
-                SceneNodeKind::Group | SceneNodeKind::Light3d | SceneNodeKind::Camera3d
+                SceneNodeKind::Group
+                    | SceneNodeKind::Light3d
+                    | SceneNodeKind::Lamp3d
+                    | SceneNodeKind::Camera3d
             ) || nodes.len() == 1
         })
         .flat_map(|node| body(node).corners());

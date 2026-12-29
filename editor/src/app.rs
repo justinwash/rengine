@@ -124,11 +124,12 @@ const NODE_KIND_OPTIONS: [SceneNodeKind; 11] = [
     SceneNodeKind::Camera2d,
 ];
 
-const NODE_KIND_OPTIONS_3D: [SceneNodeKind; 6] = [
+const NODE_KIND_OPTIONS_3D: [SceneNodeKind; 7] = [
     SceneNodeKind::Block3d,
     SceneNodeKind::Spawn3d,
     SceneNodeKind::Volume3d,
     SceneNodeKind::Light3d,
+    SceneNodeKind::Lamp3d,
     SceneNodeKind::Camera3d,
     SceneNodeKind::Group,
 ];

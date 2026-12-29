@@ -27,6 +27,7 @@ pub struct DrawCmd3D {
     pub rotation: Quat,
     pub scale: Vec3,
     pub tint: Color,
+    pub glow: bool,
 }
 
 impl DrawCmd3D {
@@ -37,6 +38,7 @@ impl DrawCmd3D {
             rotation: Quat::IDENTITY,
             scale: Vec3::ONE,
             tint: Color::WHITE,
+            glow: false,
         }
     }
 
@@ -52,6 +54,11 @@ impl DrawCmd3D {
 
     pub fn with_tint(mut self, tint: Color) -> Self {
         self.tint = tint;
+        self
+    }
+
+    pub fn with_glow(mut self, glow: bool) -> Self {
+        self.glow = glow;
         self
     }
 
@@ -92,6 +99,23 @@ impl Viewmodel3D {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SunShadows {
+    pub center: Vec3,
+    pub radius: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lamp3D {
+    pub position: Vec3,
+    pub size: Vec3,
+    pub color: Color,
+    pub intensity: f32,
+    pub fade: f32,
+}
+
+pub const MAX_LAMPS: usize = 32;
+
 pub struct Frame3D {
     pub camera: Camera3D,
     pub viewmodel: Viewmodel3D,
@@ -101,6 +125,9 @@ pub struct Frame3D {
     pub light_intensity: f32,
     pub ambient_color: Color,
     pub ambient_intensity: f32,
+    pub ground_color: Option<Color>,
+    pub shadows: Option<SunShadows>,
+    pub lamps: Vec<Lamp3D>,
     pub(crate) draws: Vec<DrawCmd3D>,
     pub(crate) new_meshes: Vec<(MeshId, Vec<V3>, Vec<u32>)>,
 
@@ -123,6 +150,9 @@ impl Frame3D {
             light_intensity: 0.8,
             ambient_color: Color::WHITE,
             ambient_intensity: 0.3,
+            ground_color: None,
+            shadows: None,
+            lamps: Vec::new(),
             draws: Vec::with_capacity(256),
             new_meshes: Vec::new(),
             raw_verts: Vec::new(),

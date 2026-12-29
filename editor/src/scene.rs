@@ -49,6 +49,7 @@ impl SceneNodeKindExt for SceneNodeKind {
             Self::Spawn3d => "Spawn3D",
             Self::Volume3d => "Volume3D",
             Self::Light3d => "Light3D",
+            Self::Lamp3d => "Lamp3D",
             Self::Camera3d => "Camera3D",
         }
     }
@@ -73,6 +74,7 @@ impl SceneNodeKindExt for SceneNodeKind {
             Self::Spawn3d => "SPN",
             Self::Volume3d => "VOL",
             Self::Light3d => "SUN",
+            Self::Lamp3d => "LMP",
             Self::Camera3d => "CAM",
         }
     }
@@ -97,6 +99,7 @@ impl SceneNodeKindExt for SceneNodeKind {
             | Self::Spawn3d
             | Self::Volume3d
             | Self::Light3d
+            | Self::Lamp3d
             | Self::Camera3d => [88.0, 56.0],
         }
     }
@@ -116,6 +119,7 @@ pub fn default_transform3d(kind: SceneNodeKind) -> EditorTransform3D {
     let (size, rotation) = match kind {
         SceneNodeKind::Block3d => ([2.0, 1.0, 2.0], [0.0; 3]),
         SceneNodeKind::Volume3d => ([4.0, 3.0, 4.0], [0.0; 3]),
+        SceneNodeKind::Lamp3d => ([8.0, 4.0, 8.0], [0.0; 3]),
         SceneNodeKind::Spawn3d => ([0.8, 1.8, 0.8], [0.0; 3]),
         SceneNodeKind::Light3d => ([1.0; 3], [-50.0, 30.0, 0.0]),
         _ => ([1.0; 3], [0.0; 3]),
@@ -131,6 +135,7 @@ fn default_properties(kind: SceneNodeKind) -> HashMap<String, String> {
     let pairs: &[(&str, &str)] = match kind {
         SceneNodeKind::Block3d => &[("color", "168,160,148")],
         SceneNodeKind::Light3d => &[("color", "255,255,255"), ("energy", "0.8"), ("ambient", "0.3")],
+        SceneNodeKind::Lamp3d => &[("color", "255,206,140"), ("energy", "0.6")],
         SceneNodeKind::Camera3d => &[("fov", "60")],
         _ => &[],
     };

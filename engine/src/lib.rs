@@ -97,7 +97,9 @@ pub use netcode::{
 
 pub use app::{run3d, run3d_with_scenes, Engine3D, Game3D};
 pub use renderer3d::{cube_mesh, floor_quad, wall_quad};
-pub use renderer3d::{Camera3D, DrawCmd3D, Frame3D, MeshId, Vertex3D, Viewmodel3D};
+pub use renderer3d::{
+    Camera3D, DrawCmd3D, Frame3D, Lamp3D, MeshId, SunShadows, Vertex3D, Viewmodel3D, MAX_LAMPS,
+};
 pub use scene::{EditorTransform3D, Scene3D, SceneNode3D, SceneOp3D, SceneWorld3D};
 
 pub use glam::{DVec2, Quat, Vec2, Vec3};

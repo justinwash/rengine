@@ -2244,6 +2244,7 @@ fn node_fill_color(kind: SceneNodeKind) -> Color {
         | SceneNodeKind::Spawn3d
         | SceneNodeKind::Volume3d
         | SceneNodeKind::Light3d
+        | SceneNodeKind::Lamp3d
         | SceneNodeKind::Camera3d => Color::from_rgba8(132, 96, 108, 255),
         SceneNodeKind::Label => Color::from_rgba8(88, 126, 118, 255),
         SceneNodeKind::Panel => Color::from_rgba8(70, 96, 118, 255),

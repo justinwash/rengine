@@ -21,4 +21,13 @@ fn the_scene_shows_up_the_right_way_round() {
     let ground = at(0.5, 0.8);
     assert!(sky[2] > sky[0], "sky should be on top: {sky:?}");
     assert!(ground[1] > ground[2], "grass should be below: {ground:?}");
+    let darkest_grass = picture
+        .enumerate_pixels()
+        .filter(|(_, y, p)| *y > picture.height() / 2 && p.0[1] > p.0[0] && p.0[0] > p.0[2])
+        .map(|(_, _, p)| p.0[1])
+        .min();
+    assert!(
+        darkest_grass.is_some_and(|green| green < ground[1] / 4 * 3),
+        "the gate should throw a shadow on the grass: {darkest_grass:?} {ground:?}"
+    );
 }

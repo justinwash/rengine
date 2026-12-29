@@ -1769,6 +1769,7 @@ pub enum EditorSceneNodeKind {
     Spawn3d,
     Volume3d,
     Light3d,
+    Lamp3d,
     Camera3d,
 }
 
@@ -1793,6 +1794,7 @@ impl EditorSceneNodeKind {
             Self::Spawn3d => "Spawn3D",
             Self::Volume3d => "Volume3D",
             Self::Light3d => "Light3D",
+            Self::Lamp3d => "Lamp3D",
             Self::Camera3d => "Camera3D",
         }
     }
@@ -1800,7 +1802,12 @@ impl EditorSceneNodeKind {
     pub fn is_3d(self) -> bool {
         matches!(
             self,
-            Self::Block3d | Self::Spawn3d | Self::Volume3d | Self::Light3d | Self::Camera3d
+            Self::Block3d
+                | Self::Spawn3d
+                | Self::Volume3d
+                | Self::Light3d
+                | Self::Lamp3d
+                | Self::Camera3d
         )
     }
 

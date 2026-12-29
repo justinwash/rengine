@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::data2d::parse_srgb_color;
 use super::{EditorSceneDocument, EditorSceneNode, EditorSceneNodeKind};
 use crate::assets::{AssetError, Color};
-use crate::renderer3d::{Camera3D, DrawCmd3D, Frame3D, MeshId};
+use crate::renderer3d::{Camera3D, DrawCmd3D, Frame3D, Lamp3D, MeshId, SunShadows};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct EditorTransform3D {
@@ -232,7 +232,31 @@ impl SceneWorld3D {
             frame.light_intensity = sun.number("energy", 0.8);
             frame.ambient_color = sun.color("ambient_color", Color::WHITE);
             frame.ambient_intensity = sun.number("ambient", 0.3);
+            frame.ground_color = sun
+                .property("ground_color")
+                .map(|_| sun.color("ground_color", Color::WHITE));
+            let radius = sun.number("shadows", 0.0);
+            frame.shadows = (radius > 0.0).then_some(SunShadows {
+                center: sun.position,
+                radius,
+            });
         }
+        frame.lamps.extend(self.lamps());
+    }
+
+    pub fn lamps(&self) -> impl Iterator<Item = Lamp3D> + '_ {
+        self.of_kind(EditorSceneNodeKind::Lamp3d).map(|lamp| {
+            let corners = lamp.corners();
+            let low = corners.iter().copied().fold(Vec3::INFINITY, Vec3::min);
+            let high = corners.iter().copied().fold(Vec3::NEG_INFINITY, Vec3::max);
+            Lamp3D {
+                position: lamp.position,
+                size: high - low,
+                color: lamp.color("color", Color::WHITE),
+                intensity: lamp.number("energy", 0.6),
+                fade: lamp.number("fade", 0.25),
+            }
+        })
     }
 
     pub fn draw(&self, frame: &mut Frame3D, unit_cube: MeshId) {
@@ -242,7 +266,8 @@ impl SceneWorld3D {
                 DrawCmd3D::new(unit_cube, block.position)
                     .with_rotation(block.rotation)
                     .with_scale(block.size)
-                    .with_tint(block.color("color", BLOCK_COLOR)),
+                    .with_tint(block.color("color", BLOCK_COLOR))
+                    .with_glow(block.flag("glow", false)),
             );
         }
     }

@@ -661,6 +661,7 @@ Similar to the 2D renderer but with key differences:
       light_dir: [f32; 4],         // Directional light direction (w=0)
       light_color: [f32; 4],       // Light color (a = intensity)
       ambient: [f32; 4],           // Ambient color (a = intensity)
+      // plus the ground colour, shadow projection and lamps
   }
   ```
 - **Cull mode:** `Some(wgpu::Face::Back)` — back-face culling is enabled.
@@ -679,6 +680,9 @@ pub struct Frame3D {
     pub light_intensity: f32,
     pub ambient_color: Color,
     pub ambient_intensity: f32,
+    pub ground_color: Option<Color>,
+    pub shadows: Option<SunShadows>,
+    pub lamps: Vec<Lamp3D>,
     draws: Vec<DrawCmd3D>,       // World-space meshes
     raw_verts: Vec<Vertex3D>,    // Inline vertex data
     raw_idxs: Vec<u32>,          // Inline index data
@@ -735,13 +739,7 @@ The texture follows the size passed each frame. `DrawCmd3D::with_tint` multiplie
 
 The `Viewmodel3D` has its own `Camera3D` with tight near/far planes (0.01–16.0) and narrow FOV (50°). This prevents viewmodel geometry from clipping into walls.
 
-`build_viewmodel_geometry()` transforms each mesh vertex from camera-local space to world space using the inverse of the viewmodel camera's view matrix:
-
-```rust
-let camera_from_view = camera.view_matrix().inverse();
-let world_position = camera_from_view.transform_point3(local_position);
-let world_normal = camera_from_view.transform_vector3(normal).normalize_or_zero();
-```
+Viewmodel meshes are given relative to the view and placed with the inverse of the main camera's view matrix, then drawn with the viewmodel camera's own projection.
 
 The viewmodel pass clears depth but **loads** the existing color (preserving the world render), then renders the viewmodel geometry on top.
 
@@ -749,35 +747,15 @@ The viewmodel pass clears depth but **loads** the existing color (preserving the
 
 ### 5.4 The mesh3d.wgsl Shader
 
-```wgsl
-struct Uniforms {
-    view_proj: mat4x4<f32>,
-    light_dir: vec4<f32>,
-    light_color: vec4<f32>,
-    ambient: vec4<f32>,
-};
+One shader file holds the world pass (`vs_main`, `fs_main`) and the shadow pass (`vs_shadow`). A surface's light is the sum of:
 
-@vertex fn vs_main(in: VertexInput) -> VertexOutput {
-    out.clip_position = u.view_proj * vec4<f32>(in.position, 1.0);
-    out.world_normal = in.normal;
-    out.color = in.color;
-}
+- **Sun:** Lambert, times the shadow map. `Frame3D::shadows` gives the area to cover, and the map stays put while the camera moves, so edges don't shimmer. It is one 4096 square 16-bit depth texture, filtered with nine samples. Without it no shadow pass runs.
+- **Ambient:** `ambient_color` from above blending into `ground_color` from below.
+- **Lamps:** up to 32 `Lamp3D` boxes. Each lights only what is inside its box and fades out just past its edge.
 
-@fragment fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let n = normalize(in.world_normal);
-    let ndotl = max(dot(n, u.light_dir.xyz), 0.0);
-    let diffuse = u.light_color.rgb * u.light_color.a * ndotl;
-    let ambient = u.ambient.rgb * u.ambient.a;
-    let lit = in.color.rgb * (diffuse + ambient);
-    return vec4<f32>(lit, in.color.a);
-}
-```
+A `DrawCmd3D::with_glow(true)` skips all of that, shows its own colour and casts no shadow.
 
-This is a simple **Lambertian diffuse** lighting model:
-
-- `N · L` gives the cosine of the angle between the surface normal and light direction.
-- The diffuse term scales the light color by this factor and the light intensity.
-- Ambient is added unconditionally.
+The world and viewmodel are drawn with four samples per pixel and resolved into the target. Viewmodel meshes are placed in the world in front of the main camera, so a weapon gets the light of the room it is carried through.
 - The final color is the vertex color multiplied by (diffuse + ambient).
 
 ### 5.5 Mesh Primitives ([`cube_mesh`](https://github.com/justinwash/rengine/blob/master/engine/src/renderer3d/mesh.rs#L54), [`floor_quad`](https://github.com/justinwash/rengine/blob/master/engine/src/renderer3d/mesh.rs#L107), [`wall_quad`](https://github.com/justinwash/rengine/blob/master/engine/src/renderer3d/mesh.rs#L123))
