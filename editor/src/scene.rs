@@ -133,7 +133,7 @@ pub fn default_transform3d(kind: SceneNodeKind) -> EditorTransform3D {
 
 fn default_properties(kind: SceneNodeKind) -> HashMap<String, String> {
     let pairs: &[(&str, &str)] = match kind {
-        SceneNodeKind::Block3d => &[("color", "168,160,148")],
+        SceneNodeKind::Block3d => &[("color", "168,160,148"), ("shape", "box")],
         SceneNodeKind::Light3d => &[("color", "255,255,255"), ("energy", "0.8"), ("ambient", "0.3")],
         SceneNodeKind::Lamp3d => &[("color", "255,206,140"), ("energy", "0.6")],
         SceneNodeKind::Camera3d => &[("fov", "60")],

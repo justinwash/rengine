@@ -5,9 +5,10 @@ use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use super::data2d::parse_srgb_color;
+use super::shapes3d::{BlockMeshes, BlockShape};
 use super::{EditorSceneDocument, EditorSceneNode, EditorSceneNodeKind};
 use crate::assets::{AssetError, Color};
-use crate::renderer3d::{Camera3D, DrawCmd3D, Frame3D, Lamp3D, MeshId, SunShadows};
+use crate::renderer3d::{Camera3D, DrawCmd3D, Frame3D, Lamp3D, SunShadows, Vertex3D};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct EditorTransform3D {
@@ -93,6 +94,32 @@ impl SceneNode3D {
 
     pub fn color(&self, key: &str, default: Color) -> Color {
         parse_srgb_color(self.property(key), default)
+    }
+
+    pub fn shape(&self) -> BlockShape {
+        self.property("shape")
+            .and_then(BlockShape::named)
+            .unwrap_or_default()
+    }
+
+    pub fn block_color(&self) -> Color {
+        self.color("color", BLOCK_COLOR)
+    }
+
+    pub fn block_mesh(&self) -> (Vec<Vertex3D>, Vec<u32>) {
+        let (mut vertices, indices) = self.shape().mesh();
+        let color = self.block_color();
+        let steep = self.size.recip();
+        for vertex in &mut vertices {
+            let position = self.rotation * (Vec3::from(vertex.position) * self.size);
+            let normal = self.rotation * (Vec3::from(vertex.normal) * steep);
+            *vertex = Vertex3D::new(
+                (self.position + position).to_array(),
+                normal.normalize_or(Vec3::Y).to_array(),
+                color,
+            );
+        }
+        (vertices, indices)
     }
 
     pub fn forward(&self) -> Vec3 {
@@ -259,14 +286,25 @@ impl SceneWorld3D {
         })
     }
 
-    pub fn draw(&self, frame: &mut Frame3D, unit_cube: MeshId) {
+    pub fn mesh(&self) -> (Vec<Vertex3D>, Vec<u32>) {
+        let mut all = (Vec::new(), Vec::new());
+        for block in self.of_kind(EditorSceneNodeKind::Block3d) {
+            let (vertices, indices) = block.block_mesh();
+            let base = all.0.len() as u32;
+            all.0.extend(vertices);
+            all.1.extend(indices.into_iter().map(|index| base + index));
+        }
+        all
+    }
+
+    pub fn draw(&self, frame: &mut Frame3D, meshes: &BlockMeshes) {
         self.light(frame);
         for block in self.of_kind(EditorSceneNodeKind::Block3d) {
             frame.draw_mesh_transformed(
-                DrawCmd3D::new(unit_cube, block.position)
+                DrawCmd3D::new(meshes.get(block.shape()), block.position)
                     .with_rotation(block.rotation)
                     .with_scale(block.size)
-                    .with_tint(block.color("color", BLOCK_COLOR))
+                    .with_tint(block.block_color())
                     .with_glow(block.flag("glow", false) as u8 as f32),
             );
         }

@@ -57,8 +57,10 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let world = placed(in);
     out.clip_position = u.view_proj * world;
     let q = in.rotation;
-    let turn = 2.0 * cross(q.xyz, in.normal);
-    out.world_normal = in.normal + q.w * turn + cross(q.xyz, turn);
+    let size = vec3<f32>(length(in.model_0), length(in.model_1), length(in.model_2));
+    let normal = in.normal / max(size, vec3<f32>(1e-6));
+    let turn = 2.0 * cross(q.xyz, normal);
+    out.world_normal = normalize(normal + q.w * turn + cross(q.xyz, turn));
     out.color         = in.color * in.tint;
     out.world         = world.xyz;
     out.glow          = in.glow;

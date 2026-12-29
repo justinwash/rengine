@@ -6,18 +6,17 @@ const VIEW: Vec2 = Vec2::new(800.0, 450.0);
 struct Scene3DDemo {
     world: SceneWorld3D,
     view: WorldTarget,
-    cube: MeshId,
+    blocks: BlockMeshes,
     turn: f32,
     frames_left: Option<u32>,
 }
 
 impl Game for Scene3DDemo {
     fn new(engine: &mut Engine) -> Self {
-        let (vertices, indices) = cube_mesh(1.0, 1.0, 1.0, Color::WHITE);
         Self {
             world: SceneWorld3D::load_from_path(SCENE).expect("shrine scene should load"),
             view: engine.create_world_target(),
-            cube: engine.create_mesh(&vertices, &indices),
+            blocks: BlockMeshes::new(|vertices, indices| engine.create_mesh(vertices, indices)),
             turn: 0.0,
             frames_left: capture_path().map(|_| 3),
         }
@@ -41,7 +40,7 @@ impl Game for Scene3DDemo {
         view.camera.yaw -= self.turn;
         let ray = view.camera.screen_ray(mouse, VIEW.x / VIEW.y);
         let origin = view.camera.position;
-        self.world.draw(view, self.cube);
+        self.world.draw(view, &self.blocks);
 
         let pointed_at = self
             .world

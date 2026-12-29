@@ -102,7 +102,7 @@ pub use renderer3d::{
     Camera3D, DrawCmd3D, FootShadow, Frame3D, Lamp3D, MeshId, SunShadows, Vertex3D, Viewmodel3D,
     MAX_FOOT_SHADOWS, MAX_LAMPS,
 };
-pub use scene::{EditorTransform3D, Scene3D, SceneNode3D, SceneOp3D, SceneWorld3D};
+pub use scene::{BlockMeshes, BlockShape, EditorTransform3D, Scene3D, SceneNode3D, SceneOp3D, SceneWorld3D};
 
 pub use glam::{DVec2, Mat4, Quat, Vec2, Vec3};
 

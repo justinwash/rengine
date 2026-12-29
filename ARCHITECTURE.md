@@ -773,7 +773,6 @@ One shader file holds the world pass (`vs_main`, `fs_main`) and the shadow pass 
 `DrawCmd3D::with_glow(1.0)` skips all of that, shows its own colour and casts no shadow. Smaller values mix the two, which keeps characters readable in dark corners; `draw_raw_glowing` does the same for inline geometry.
 
 The world and viewmodel are drawn with four samples per pixel and resolved into the target. Viewmodel meshes are placed in the world in front of the main camera, so a weapon gets the light of the room it is carried through.
-- The final color is the vertex color multiplied by (diffuse + ambient).
 
 ### 5.5 Mesh Primitives ([`cube_mesh`](https://github.com/justinwash/rengine/blob/master/engine/src/renderer3d/mesh.rs#L54), [`floor_quad`](https://github.com/justinwash/rengine/blob/master/engine/src/renderer3d/mesh.rs#L107), [`wall_quad`](https://github.com/justinwash/rengine/blob/master/engine/src/renderer3d/mesh.rs#L123))
 
@@ -784,6 +783,8 @@ Three procedural mesh generators are provided:
 - **`floor_quad(width, depth, y, color)`** — A horizontal quad at height `y`, normal pointing up (+Y).
 
 - **`wall_quad(p0, p1, height, color)`** — A vertical quad between two floor-level points, extruded upward by `height`. Normal is computed as the 2D perpendicular of the base edge.
+
+Scenes use `BlockMeshes` instead: unit-sized boxes, cylinders, balls, cones, wedges and gables, uploaded once and stretched by each Block3D. `SceneWorld3D::draw(frame, &meshes)` draws a whole scene that way.
 
 ### [`Camera3D`](https://github.com/justinwash/rengine/blob/master/engine/src/renderer3d/camera.rs#L4)
 

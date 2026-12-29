@@ -39,6 +39,7 @@ struct LookDrag {
 pub(crate) struct Viewport3D {
     target: WorldTarget,
     cube: MeshId,
+    blocks: BlockMeshes,
     tool: Tool3D,
     snap: usize,
     drag: Option<Drag3D>,
@@ -52,6 +53,7 @@ impl Viewport3D {
         Self {
             target: engine.create_world_target(),
             cube: engine.create_mesh(&vertices, &indices),
+            blocks: BlockMeshes::new(|vertices, indices| engine.create_mesh(vertices, indices)),
             tool: Tool3D::Move,
             snap: 0,
             drag: None,
@@ -674,7 +676,7 @@ impl RengineNativeEditor {
         let view = frame.world_target(&self.viewport3d.target, size);
         view.clear_color = Color::from_srgb8(44, 52, 64, 255);
         view.camera = self.eye(viewport).camera;
-        world.draw(view, cube);
+        world.draw(view, &self.viewport3d.blocks);
 
         for line in -GRID_REACH..=GRID_REACH {
             let along = line as f32 * GRID_SPACING;

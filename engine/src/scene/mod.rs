@@ -6,6 +6,7 @@ mod script2d;
 mod script_manifest;
 mod validation;
 mod world2d;
+mod shapes3d;
 mod world3d;
 
 pub use anim2d::{
@@ -32,6 +33,7 @@ pub use validation::{
 pub use world2d::{
     NodeHandle2D, SceneLibrary, SceneNode2D, SceneWorld2D, Transform2D, NESTED_SCENE_PROPERTY,
 };
+pub use shapes3d::{BlockMeshes, BlockShape};
 pub use world3d::{EditorTransform3D, SceneNode3D, SceneWorld3D};
 
 use crate::app::{Engine, Engine3D};
