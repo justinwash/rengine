@@ -19,16 +19,20 @@ pub enum BlockShape {
     Cone,
     Wedge,
     Gable,
+    Flare,
+    Ring,
 }
 
 impl BlockShape {
-    pub const ALL: [BlockShape; 6] = [
+    pub const ALL: [BlockShape; 8] = [
         Self::Box,
         Self::Cylinder,
         Self::Ball,
         Self::Cone,
         Self::Wedge,
         Self::Gable,
+        Self::Flare,
+        Self::Ring,
     ];
 
     pub fn name(self) -> &'static str {
@@ -39,6 +43,8 @@ impl BlockShape {
             Self::Cone => "cone",
             Self::Wedge => "wedge",
             Self::Gable => "gable",
+            Self::Flare => "flare",
+            Self::Ring => "ring",
         }
     }
 
@@ -61,6 +67,8 @@ impl BlockShape {
             Self::Gable => gable(),
             Self::Cylinder => round(&[(0.5, -0.5), (0.5, 0.5)]),
             Self::Cone => round(&[(0.5, -0.5), (0.0, 0.5)]),
+            Self::Flare => round(&[(0.5, -0.5), (0.3, 0.5)]),
+            Self::Ring => ring(),
             Self::Ball => ball(),
         }
     }
@@ -159,6 +167,29 @@ fn round(outline: &[(f32, f32); 2]) -> Mesh {
     mesh
 }
 
+/// A hoop lying flat, a fifth as thick as it is wide.
+fn ring() -> Mesh {
+    const THICK: f32 = 0.1;
+    const TURNS: usize = 12;
+    let mut mesh = Mesh::default();
+    for side in 0..=SIDES {
+        for turn in 0..=TURNS {
+            let (sin, cos) = (turn as f32 / TURNS as f32 * TAU).sin_cos();
+            let position = around(side) * (0.5 - THICK + THICK * cos) + Vec3::Y * 0.5 * sin;
+            let normal = (around(side) * cos / THICK + Vec3::Y * sin / 0.5).normalize();
+            point(&mut mesh, position, normal);
+        }
+    }
+    let row = TURNS as u32 + 1;
+    for side in 0..SIDES as u32 {
+        for turn in 0..TURNS as u32 {
+            let a = side * row + turn;
+            mesh.1.extend([a, a + row, a + row + 1, a, a + row + 1, a + 1]);
+        }
+    }
+    mesh
+}
+
 fn ball() -> Mesh {
     let mut mesh = Mesh::default();
     for ring in 0..=RINGS {
@@ -206,9 +237,12 @@ mod tests {
                 let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
                 let facing = (b - a).cross(c - a);
                 assert!(facing.length() > 1e-6, "{shape:?} has a flat triangle");
-                assert!(facing.dot((a + b + c) / 3.0 - middle) > 0.0, "{shape:?}");
+                let hollow = shape == BlockShape::Ring;
+                assert!(hollow || facing.dot((a + b + c) / 3.0 - middle) > 0.0, "{shape:?}");
                 let normal = Vec3::from(vertices[t[0] as usize].normal);
-                assert!(facing.normalize().dot(normal) > 0.7, "{shape:?} normals");
+                // A ring filling a cube is squeezed far more than one in use.
+                let close = if hollow { 0.5 } else { 0.7 };
+                assert!(facing.normalize().dot(normal) > close, "{shape:?} normals");
             }
         }
     }
