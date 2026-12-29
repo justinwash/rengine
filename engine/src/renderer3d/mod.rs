@@ -13,11 +13,50 @@ use glam::{Mat4, Quat, Vec3};
 use mesh::Vertex3D as V3;
 
 use std::cell::Cell;
+use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use winit::window::Window;
 
-const INITIAL_VERTICES: usize = 200_000;
-const INITIAL_INDICES: usize = 400_000;
+const INITIAL_VERTICES: usize = 4096;
+const INITIAL_INDICES: usize = 8192;
+const INITIAL_INSTANCES: usize = 256;
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct Instance {
+    model: [[f32; 4]; 4],
+    rotation: [f32; 4],
+}
+
+impl Instance {
+    fn new(model: Mat4, rotation: Quat) -> Self {
+        Self {
+            model: model.to_cols_array_2d(),
+            rotation: rotation.to_array(),
+        }
+    }
+
+    fn desc() -> wgpu::VertexBufferLayout<'static> {
+        const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+            3 => Float32x4,
+            4 => Float32x4,
+            5 => Float32x4,
+            6 => Float32x4,
+            7 => Float32x4,
+        ];
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &ATTRIBUTES,
+        }
+    }
+}
+
+struct Batch {
+    mesh: usize,
+    instances: std::ops::Range<u32>,
+}
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -166,8 +205,35 @@ impl Frame3D {
 }
 
 struct GpuMesh {
-    vertices: Vec<V3>,
-    indices: Vec<u32>,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    index_count: u32,
+}
+
+impl GpuMesh {
+    fn new(device: &wgpu::Device, vertices: &[V3], indices: &[u32]) -> Self {
+        let buffer = |label, contents: &[u8], usage| {
+            use wgpu::util::DeviceExt;
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage,
+            })
+        };
+        Self {
+            vertices: buffer(
+                "mesh_vertices_3d",
+                bytemuck::cast_slice(vertices),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            indices: buffer(
+                "mesh_indices_3d",
+                bytemuck::cast_slice(indices),
+                wgpu::BufferUsages::INDEX,
+            ),
+            index_count: indices.len() as u32,
+        }
+    }
 }
 
 struct GpuTexture {
@@ -187,13 +253,15 @@ struct OffscreenTarget {
 }
 
 pub(crate) struct Renderer3D {
-    surface: wgpu::Surface<'static>,
+    surface: ManuallyDrop<wgpu::Surface<'static>>,
+    device_lost: Arc<AtomicBool>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     surface_config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
+    instance_buffer: wgpu::Buffer,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
     viewmodel_uniform_buffer: wgpu::Buffer,
@@ -350,7 +418,7 @@ impl Renderer3D {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[V3::desc()],
+                buffers: &[V3::desc(), Instance::desc()],
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -402,6 +470,22 @@ impl Renderer3D {
             wgpu::BufferUsages::INDEX,
         );
 
+        let instance_buffer = create_geometry_buffer(
+            &device,
+            "instance_buffer_3d",
+            (INITIAL_INSTANCES * std::mem::size_of::<Instance>()) as u64,
+            wgpu::BufferUsages::VERTEX,
+        );
+
+        let device_lost = Arc::new(AtomicBool::new(false));
+        let lost = device_lost.clone();
+        device.set_device_lost_callback(move |reason, message| {
+            if reason != wgpu::DeviceLostReason::Destroyed {
+                log::error!("GPU device lost: {reason:?} {message}");
+                lost.store(true, Ordering::Relaxed);
+            }
+        });
+
         let font_bgl = texture_bgl.clone();
         let canvas_pipeline = canvas::pipeline(&device, surface_format, &font_bgl);
         let canvas_vb_capacity = canvas::MAX_CANVAS_VERTICES;
@@ -409,13 +493,15 @@ impl Renderer3D {
         let font_atlas = text::font_atlas(&device, &queue, &font_bgl);
 
         let mut renderer = Self {
-            surface,
+            surface: ManuallyDrop::new(surface),
             device,
             queue,
             surface_config,
             pipeline,
             vertex_buffer,
             index_buffer,
+            instance_buffer,
+            device_lost,
             uniform_buffer,
             uniform_bind_group,
             viewmodel_uniform_buffer,
@@ -610,12 +696,13 @@ impl Renderer3D {
 
     pub fn create_mesh(&mut self, vertices: Vec<V3>, indices: Vec<u32>) -> MeshId {
         let id = MeshId(self.meshes.len());
-        self.meshes.push(GpuMesh { vertices, indices });
+        self.meshes
+            .push(GpuMesh::new(&self.device, &vertices, &indices));
         id
     }
 
     pub fn replace_mesh(&mut self, id: MeshId, vertices: Vec<V3>, indices: Vec<u32>) {
-        self.meshes[id.0] = GpuMesh { vertices, indices };
+        self.meshes[id.0] = GpuMesh::new(&self.device, &vertices, &indices);
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -629,7 +716,14 @@ impl Renderer3D {
         }
     }
 
+    pub fn device_lost(&self) -> bool {
+        self.device_lost.load(Ordering::Relaxed)
+    }
+
     pub fn render_frame(&mut self, frame: &mut Frame3D) {
+        if self.device_lost() {
+            return;
+        }
         let output = match self.surface.get_current_texture() {
             Ok(t) => t,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
@@ -701,18 +795,12 @@ impl Renderer3D {
             None => self.surface_config.width as f32 / self.surface_config.height as f32,
         };
 
-        let (mut all_verts, mut all_idxs) =
-            self.build_draw_geometry(&frame.draws, &frame.raw_verts, &frame.raw_idxs);
-        let world_vertices = all_verts.len() as i32;
-        let world_indices = all_idxs.len() as u32;
-        if !frame.viewmodel.draws.is_empty() {
-            let (vm_verts, vm_idxs) =
-                self.build_viewmodel_geometry(&frame.viewmodel.camera, &frame.viewmodel.draws);
-            all_verts.extend(vm_verts);
-            all_idxs.extend(vm_idxs);
-        }
-        let total_indices = all_idxs.len() as u32;
-        self.upload_geometry(&all_verts, &all_idxs);
+        let mut instances = vec![Instance::new(Mat4::IDENTITY, Quat::IDENTITY)];
+        let world = self.batch(&frame.draws, Mat4::IDENTITY, &mut instances);
+        let camera_from_view = frame.viewmodel.camera.view_matrix().inverse();
+        let viewmodel = self.batch(&frame.viewmodel.draws, camera_from_view, &mut instances);
+        self.upload_stream(&frame.raw_verts, &frame.raw_idxs, &instances);
+        let raw_indices = frame.raw_idxs.len() as u32;
 
         let uniforms = frame_uniforms(frame, frame.camera.view_projection(aspect));
         self.queue
@@ -748,16 +836,18 @@ impl Renderer3D {
                 multiview_mask: None,
             });
 
-            if world_indices > 0 {
-                pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+            if raw_indices > 0 {
                 pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
                 pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..world_indices, 0, 0..1);
+                pass.draw_indexed(0..raw_indices, 0, 0..1);
             }
+            self.draw_batches(&mut pass, &world);
         }
 
-        if total_indices > world_indices {
+        if !viewmodel.is_empty() {
             let vm_uniforms = frame_uniforms(frame, frame.viewmodel.camera.view_projection(aspect));
             self.queue.write_buffer(
                 &self.viewmodel_uniform_buffer,
@@ -791,9 +881,8 @@ impl Renderer3D {
 
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.viewmodel_uniform_bind_group, &[]);
-            pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-            pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(world_indices..total_indices, world_vertices, 0..1);
+            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+            self.draw_batches(&mut pass, &viewmodel);
         }
 
         if let Some(ref ofs) = self.offscreen {
@@ -1008,99 +1097,82 @@ impl Renderer3D {
         }
     }
 
-    fn upload_geometry(&mut self, vertices: &[V3], indices: &[u32]) {
-        let vertex_bytes: &[u8] = bytemuck::cast_slice(vertices);
-        let index_bytes: &[u8] = bytemuck::cast_slice(indices);
-        if vertex_bytes.len() as u64 > self.vertex_buffer.size() {
-            self.vertex_buffer = create_geometry_buffer(
-                &self.device,
+    fn upload_stream(&mut self, vertices: &[V3], indices: &[u32], instances: &[Instance]) {
+        let streams: [(&mut wgpu::Buffer, &str, &[u8], wgpu::BufferUsages); 3] = [
+            (
+                &mut self.vertex_buffer,
                 "vertex_buffer_3d",
-                (vertex_bytes.len() as u64).next_power_of_two(),
+                bytemuck::cast_slice(vertices),
                 wgpu::BufferUsages::VERTEX,
-            );
-        }
-        if index_bytes.len() as u64 > self.index_buffer.size() {
-            self.index_buffer = create_geometry_buffer(
-                &self.device,
+            ),
+            (
+                &mut self.index_buffer,
                 "index_buffer_3d",
-                (index_bytes.len() as u64).next_power_of_two(),
+                bytemuck::cast_slice(indices),
                 wgpu::BufferUsages::INDEX,
-            );
-        }
-        if !index_bytes.is_empty() {
-            self.queue
-                .write_buffer(&self.vertex_buffer, 0, vertex_bytes);
-            self.queue.write_buffer(&self.index_buffer, 0, index_bytes);
+            ),
+            (
+                &mut self.instance_buffer,
+                "instance_buffer_3d",
+                bytemuck::cast_slice(instances),
+                wgpu::BufferUsages::VERTEX,
+            ),
+        ];
+        for (buffer, label, bytes, usage) in streams {
+            if bytes.is_empty() {
+                continue;
+            }
+            let needed = bytes.len() as u64;
+            if needed > buffer.size() {
+                *buffer =
+                    create_geometry_buffer(&self.device, label, needed.next_power_of_two(), usage);
+            }
+            self.queue.write_buffer(buffer, 0, bytes);
         }
     }
 
-    fn build_draw_geometry(
+    fn batch(
         &self,
         draws: &[DrawCmd3D],
-        raw_verts: &[V3],
-        raw_idxs: &[u32],
-    ) -> (Vec<V3>, Vec<u32>) {
-        let mut verts = Vec::new();
-        let mut idxs = Vec::new();
-
+        parent: Mat4,
+        instances: &mut Vec<Instance>,
+    ) -> Vec<Batch> {
+        let parent_rotation = Quat::from_mat4(&parent);
+        let mut batches: Vec<Batch> = Vec::new();
         for cmd in draws {
-            let mesh = &self.meshes[cmd.mesh.0];
-            let base = verts.len() as u32;
-            let mat = cmd.transform_matrix();
-            let normal_mat = glam::Mat3::from_quat(cmd.rotation);
-            for v in &mesh.vertices {
-                let mut moved = *v;
-                let pos = Vec3::new(v.position[0], v.position[1], v.position[2]);
-                let transformed = mat.transform_point3(pos);
-                moved.position = [transformed.x, transformed.y, transformed.z];
-                let n = Vec3::new(v.normal[0], v.normal[1], v.normal[2]);
-                let transformed_n = (normal_mat * n).normalize_or_zero();
-                moved.normal = [transformed_n.x, transformed_n.y, transformed_n.z];
-                verts.push(moved);
+            if self.meshes[cmd.mesh.0].index_count == 0 {
+                continue;
             }
-            idxs.extend(mesh.indices.iter().map(|i| i + base));
+            let at = instances.len() as u32;
+            instances.push(Instance::new(
+                parent * cmd.transform_matrix(),
+                parent_rotation * cmd.rotation,
+            ));
+            match batches.last_mut() {
+                Some(last) if last.mesh == cmd.mesh.0 => last.instances.end = at + 1,
+                _ => batches.push(Batch {
+                    mesh: cmd.mesh.0,
+                    instances: at..at + 1,
+                }),
+            }
         }
-
-        if !raw_verts.is_empty() {
-            let base = verts.len() as u32;
-            verts.extend_from_slice(raw_verts);
-            idxs.extend(raw_idxs.iter().map(|i| i + base));
-        }
-
-        (verts, idxs)
+        batches
     }
 
-    fn build_viewmodel_geometry(
-        &self,
-        camera: &Camera3D,
-        draws: &[DrawCmd3D],
-    ) -> (Vec<V3>, Vec<u32>) {
-        let mut verts = Vec::new();
-        let mut idxs = Vec::new();
-        let camera_from_view = camera.view_matrix().inverse();
-
-        for cmd in draws {
-            let mesh = &self.meshes[cmd.mesh.0];
-            let base = verts.len() as u32;
-            let local_mat = cmd.transform_matrix();
-            let normal_mat = glam::Mat3::from_quat(cmd.rotation);
-            for v in &mesh.vertices {
-                let mut moved = *v;
-                let local_pos = Vec3::new(v.position[0], v.position[1], v.position[2]);
-                let local_transformed = local_mat.transform_point3(local_pos);
-                let world_position = camera_from_view.transform_point3(local_transformed);
-                let local_normal = Vec3::new(v.normal[0], v.normal[1], v.normal[2]);
-                let rotated_normal = normal_mat * local_normal;
-                let world_normal = camera_from_view
-                    .transform_vector3(rotated_normal)
-                    .normalize_or_zero();
-                moved.position = [world_position.x, world_position.y, world_position.z];
-                moved.normal = [world_normal.x, world_normal.y, world_normal.z];
-                verts.push(moved);
-            }
-            idxs.extend(mesh.indices.iter().map(|i| i + base));
+    fn draw_batches(&self, pass: &mut wgpu::RenderPass, batches: &[Batch]) {
+        for batch in batches {
+            let mesh = &self.meshes[batch.mesh];
+            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..mesh.index_count, 0, batch.instances.clone());
         }
+    }
+}
 
-        (verts, idxs)
+impl Drop for Renderer3D {
+    fn drop(&mut self) {
+        if !self.device_lost() {
+            unsafe { ManuallyDrop::drop(&mut self.surface) };
+        }
     }
 }

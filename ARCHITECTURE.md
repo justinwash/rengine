@@ -228,6 +228,9 @@ pub struct EngineConfig {
     pub width: u32,         // Initial window width in logical pixels
     pub height: u32,        // Initial window height in logical pixels
     pub vsync: bool,        // false → AutoNoVsync; true → AutoVsync
+    pub max_fps: Option<u32>, // 3D loops only; None → unlimited
+    pub fullscreen: bool,   // 3D loops only; borderless
+    pub background: bool,   // 3D loops only; don't take focus or the mouse
     pub headless: bool,     // Skip window creation visibility + mute audio
     pub hot_reload: bool,   // File-watching for assets at runtime
     pub show_fps: bool,     // Render FPS counter overlay on canvas
@@ -699,7 +702,7 @@ The frame is populated via:
 
 1. Compute view-projection from `frame.camera`.
 2. Upload uniforms (VP matrix + lighting).
-3. **Build geometry:** `build_draw_geometry()` iterates all `DrawCmd3D`s, copies each mesh's vertices with position offset applied CPU-side, and concatenates all indices with base offsets. Raw vertices/indices are appended after.
+3. **Build batches:** meshes live in their own GPU buffers from `create_mesh()`, uploaded once. Each `DrawCmd3D` becomes one instance (model matrix and rotation), and neighbouring draws of the same mesh share a draw call. Only the instances and `draw_raw` geometry are uploaded every frame, so use `create_mesh` for anything that doesn't change.
 4. Append the viewmodel geometry, if any, after the world geometry and upload both together. The buffers grow when a frame needs more room.
 5. Render pass with clear + depth attachment.
 6. If viewmodel draws exist: a second render pass over the viewmodel's index range, with its own uniform buffer (the viewmodel camera's VP matrix) and depth cleared to 1.0 (viewmodel always renders on top). Each buffer is written once per frame, because every queue write lands before any pass runs.

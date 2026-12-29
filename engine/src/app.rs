@@ -575,6 +575,12 @@ pub struct EngineConfig {
     pub height: u32,
 
     pub vsync: bool,
+    /// Most pictures drawn per second by the 3D loops. `None` is unlimited.
+    pub max_fps: Option<u32>,
+    /// Open the 3D loops' window in borderless fullscreen.
+    pub fullscreen: bool,
+    /// Open the 3D loops' window without taking focus or the mouse.
+    pub background: bool,
     pub headless: bool,
     pub hot_reload: bool,
     pub show_fps: bool,
@@ -604,6 +610,9 @@ impl Default for EngineConfig {
             width: 800,
             height: 600,
             vsync: false,
+            max_fps: None,
+            fullscreen: false,
+            background: false,
             headless: false,
             hot_reload: true,
             show_fps: true,
@@ -2540,7 +2549,63 @@ fn apply_scene_op(
     }
 }
 
+struct FrameLimiter {
+    interval: std::time::Duration,
+    next: std::time::Instant,
+}
+
+impl FrameLimiter {
+    fn new(max_fps: Option<u32>) -> Self {
+        let interval = max_fps.map_or(0.0, |fps| 1.0 / fps.max(1) as f64);
+        Self {
+            interval: std::time::Duration::from_secs_f64(interval),
+            next: std::time::Instant::now(),
+        }
+    }
+
+    fn time_left(&mut self, now: std::time::Instant) -> Option<std::time::Duration> {
+        if now < self.next {
+            return Some(self.next - now);
+        }
+        self.next = (self.next + self.interval).max(now);
+        None
+    }
+}
+
+fn request_next_frame(window: &Window, limiter: &mut FrameLimiter) {
+    const SPIN: std::time::Duration = std::time::Duration::from_millis(1);
+    match limiter.time_left(std::time::Instant::now()) {
+        Some(left) => std::thread::sleep(left.saturating_sub(SPIN)),
+        None => window.request_redraw(),
+    }
+}
+
+#[cfg(test)]
+mod frame_limiter_tests {
+    use super::FrameLimiter;
+    use std::time::Duration;
+
+    #[test]
+    fn holds_the_rate_and_does_not_rush_after_a_stall() {
+        let mut limiter = FrameLimiter::new(Some(100));
+        let mut unlimited = FrameLimiter::new(None);
+        let start = unlimited.next;
+        limiter.next = start;
+        let frames = |limiter: &mut FrameLimiter, from: u64, to: u64| {
+            (from..to)
+                .filter(|&ms| limiter.time_left(start + Duration::from_millis(ms)).is_none())
+                .count()
+        };
+        assert_eq!(frames(&mut limiter, 0, 1000), 100);
+        assert!(frames(&mut limiter, 3000, 3100) <= 11);
+        assert_eq!(frames(&mut unlimited, 0, 50), 50);
+    }
+}
+
+const GPU_LOST: &str = "the graphics driver stopped responding, so the game had to close";
+
 pub struct Engine3D {
+    window: Arc<Window>,
     pub(crate) renderer: Renderer3D,
     pub(crate) assets: AssetPipeline,
     pub(crate) audio: AudioSystem,
@@ -2560,6 +2625,15 @@ pub struct Engine3D {
 }
 
 impl Engine3D {
+    pub fn set_fullscreen(&self, enabled: bool) {
+        let mode = enabled.then_some(winit::window::Fullscreen::Borderless(None));
+        self.window.set_fullscreen(mode);
+    }
+
+    pub fn is_fullscreen(&self) -> bool {
+        self.window.fullscreen().is_some()
+    }
+
     pub fn input(&self) -> &InputState {
         &self.input
     }
@@ -3155,6 +3229,7 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
             .with_title(&config.title)
             .with_inner_size(LogicalSize::new(config.width, config.height))
             .with_visible(!headless)
+            .with_active(!config.background)
             .build(&event_loop)?,
     );
     window.set_ime_allowed(true);
@@ -3172,7 +3247,15 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
     };
     let renderer = pollster::block_on(Renderer3D::new(window.clone(), present_mode))?;
 
+    if config.fullscreen && !headless {
+        window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+    }
+    let mut limiter = FrameLimiter::new(config.max_fps);
+    let gpu_lost = std::rc::Rc::new(std::cell::Cell::new(false));
+    let gpu_lost_in_loop = gpu_lost.clone();
+
     let mut engine = Engine3D {
+        window: window.clone(),
         renderer,
         assets: AssetPipeline::default(),
         audio: AudioSystem::new(config.headless),
@@ -3235,11 +3318,13 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
         }
     }
 
-    let _ = window
-        .set_cursor_grab(CursorGrabMode::Confined)
-        .or_else(|_| window.set_cursor_grab(CursorGrabMode::Locked));
-    window.set_cursor_visible(false);
-    engine.mouse_captured = true;
+    if !config.background {
+        let _ = window
+            .set_cursor_grab(CursorGrabMode::Confined)
+            .or_else(|_| window.set_cursor_grab(CursorGrabMode::Locked));
+        window.set_cursor_visible(false);
+        engine.mouse_captured = true;
+    }
 
     event_loop.run(move |event, target| {
         target.set_control_flow(winit::event_loop::ControlFlow::Poll);
@@ -3380,6 +3465,11 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
 
                     push_builtin_3d_overlays(&mut frame, &engine, show_fps);
                     engine.renderer.render_frame(&mut frame);
+                    if engine.renderer.device_lost() {
+                        gpu_lost_in_loop.set(true);
+                        target.exit();
+                        return;
+                    }
 
                     engine.input.end_frame();
                 }
@@ -3388,13 +3478,16 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
             },
 
             Event::AboutToWait => {
-                window.request_redraw();
+                request_next_frame(&window, &mut limiter);
             }
 
             _ => {}
         }
     })?;
 
+    if gpu_lost.get() {
+        return Err(GPU_LOST.into());
+    }
     Ok(())
 }
 
@@ -3429,6 +3522,7 @@ where
             .with_title(&config.title)
             .with_inner_size(LogicalSize::new(config.width, config.height))
             .with_visible(!headless)
+            .with_active(!config.background)
             .build(&event_loop)?,
     );
     window.set_ime_allowed(true);
@@ -3446,7 +3540,15 @@ where
     };
     let renderer = pollster::block_on(Renderer3D::new(window.clone(), present_mode))?;
 
+    if config.fullscreen && !headless {
+        window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+    }
+    let mut limiter = FrameLimiter::new(config.max_fps);
+    let gpu_lost = std::rc::Rc::new(std::cell::Cell::new(false));
+    let gpu_lost_in_loop = gpu_lost.clone();
+
     let mut engine = Engine3D {
+        window: window.clone(),
         renderer,
         assets: AssetPipeline::default(),
         audio: AudioSystem::new(config.headless),
@@ -3507,11 +3609,13 @@ where
         }
     }
 
-    let _ = window
-        .set_cursor_grab(CursorGrabMode::Confined)
-        .or_else(|_| window.set_cursor_grab(CursorGrabMode::Locked));
-    window.set_cursor_visible(false);
-    engine.mouse_captured = true;
+    if !config.background {
+        let _ = window
+            .set_cursor_grab(CursorGrabMode::Confined)
+            .or_else(|_| window.set_cursor_grab(CursorGrabMode::Locked));
+        window.set_cursor_visible(false);
+        engine.mouse_captured = true;
+    }
 
     event_loop.run(move |event, target| {
         target.set_control_flow(winit::event_loop::ControlFlow::Poll);
@@ -3665,6 +3769,11 @@ where
 
                     push_builtin_3d_overlays(&mut frame, &engine, show_fps);
                     engine.renderer.render_frame(&mut frame);
+                    if engine.renderer.device_lost() {
+                        gpu_lost_in_loop.set(true);
+                        target.exit();
+                        return;
+                    }
 
                     engine.input.end_frame();
                 }
@@ -3673,13 +3782,16 @@ where
             },
 
             Event::AboutToWait => {
-                window.request_redraw();
+                request_next_frame(&window, &mut limiter);
             }
 
             _ => {}
         }
     })?;
 
+    if gpu_lost.get() {
+        return Err(GPU_LOST.into());
+    }
     Ok(())
 }
 
