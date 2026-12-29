@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink};
+use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 
 use crate::assets::audio_loop::{self, EmbeddedLoop, LoopPlan, LoopSettings, LoopingSource};
+use crate::assets::placed_sound::{PlacedSound, PlacedSource};
 use crate::assets::AssetError;
 use crate::math::tween::Easing;
 
@@ -270,6 +271,33 @@ impl AudioSystem {
             bus,
             sink,
             base_volume: volume.max(0.0),
+        });
+        Ok(())
+    }
+
+    /// Play `clip` once from a direction, as [`PlacedSound`] describes it. The
+    /// clip is mixed down to one channel first.
+    pub fn play_placed(
+        &self,
+        bus: AudioBus,
+        clip: &AudioClip,
+        sound: &PlacedSound,
+    ) -> Result<(), AssetError> {
+        self.cleanup_sinks();
+        let source = self.decode_clip(clip)?;
+        if self.handle.is_none() && self.allow_headless_noop {
+            return Ok(());
+        }
+        let sink = self.new_sink(&clip.path)?;
+        sink.set_volume(self.final_volume(bus, sound.volume));
+        if sound.speed.is_finite() && sound.speed != 1.0 {
+            sink.set_speed(sound.speed.clamp(0.25, 4.0));
+        }
+        sink.append(PlacedSource::new(source.convert_samples::<f32>(), sound));
+        self.active_sinks.borrow_mut().push(ActiveSink {
+            bus,
+            sink,
+            base_volume: sound.volume.max(0.0),
         });
         Ok(())
     }

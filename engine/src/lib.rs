@@ -54,7 +54,7 @@ pub use assets::pixelart;
 pub use assets::{
     Animation, AnimationState, AnimationStateMachine, AnimationTransition, AssetBundle, AssetError,
     AssetManifest, AssetPack, AssetSummary, AudioBus, AudioClip, AudioId, LoopId, FontAsset, Joint3D,
-    MeshAsset, Model3D, Pose3D,
+    MeshAsset, Model3D, PlacedSound, Pose3D,
     SpriteSheet, SpriteSheetAssetDef, TextureAsset,
 };
 

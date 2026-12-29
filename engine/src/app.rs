@@ -12,7 +12,7 @@ use winit::keyboard::PhysicalKey;
 use winit::window::{CursorGrabMode, WindowBuilder};
 
 use crate::assets::{
-    AssetBundle, AssetError, AssetPack, AssetPipeline, AudioBus, AudioClip, AudioSystem, Color,
+    AssetBundle, AssetError, AssetPack, AssetPipeline, AudioBus, AudioClip, AudioSystem, Color, PlacedSound,
     LoopId,
     MeshAsset, SpriteSheet, TextureAsset,
 };
@@ -1201,6 +1201,15 @@ impl Engine {
         speed: f32,
     ) -> Result<(), AssetError> {
         self.audio.play_on_bus_at_speed(bus, clip, volume, speed)
+    }
+
+    pub fn play_sound_placed(
+        &self,
+        bus: AudioBus,
+        clip: &AudioClip,
+        sound: &PlacedSound,
+    ) -> Result<(), AssetError> {
+        self.audio.play_placed(bus, clip, sound)
     }
 
     /// Loop `clip` on `bus` until stopped, fading in over `fade_in` seconds.
@@ -3009,6 +3018,15 @@ impl Engine3D {
         speed: f32,
     ) -> Result<(), AssetError> {
         self.audio.play_on_bus_at_speed(bus, clip, volume, speed)
+    }
+
+    pub fn play_sound_placed(
+        &self,
+        bus: AudioBus,
+        clip: &AudioClip,
+        sound: &PlacedSound,
+    ) -> Result<(), AssetError> {
+        self.audio.play_placed(bus, clip, sound)
     }
 
     /// Loop `clip` on `bus` until stopped, fading in over `fade_in` seconds.
