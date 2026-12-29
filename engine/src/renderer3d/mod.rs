@@ -7,7 +7,7 @@ pub use mesh::{cube_mesh, floor_quad, wall_quad, MeshId, Vertex3D};
 use crate::app::ScaleMode;
 use crate::assets::Color;
 use crate::canvas::{self, Canvas};
-use crate::renderer::TextureId;
+use crate::renderer::{read_back_texture, CapturedFrame, TextureId};
 use crate::text::{self, FontAtlas};
 use glam::{Mat4, Quat, Vec3};
 use mesh::Vertex3D as V3;
@@ -16,8 +16,8 @@ use std::cell::Cell;
 use std::sync::Arc;
 use winit::window::Window;
 
-const MAX_VERTICES: usize = 200_000;
-const MAX_INDICES: usize = 400_000;
+const INITIAL_VERTICES: usize = 200_000;
+const INITIAL_INDICES: usize = 400_000;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -196,6 +196,8 @@ pub(crate) struct Renderer3D {
     index_buffer: wgpu::Buffer,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
+    viewmodel_uniform_buffer: wgpu::Buffer,
+    viewmodel_uniform_bind_group: wgpu::BindGroup,
     depth_view: wgpu::TextureView,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     textures: Vec<GpuTexture>,
@@ -212,6 +214,48 @@ pub(crate) struct Renderer3D {
     offscreen: Option<OffscreenTarget>,
 }
 
+fn create_uniform_buffer(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: std::mem::size_of::<Uniforms>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn create_geometry_buffer(
+    device: &wgpu::Device,
+    label: &str,
+    size: u64,
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn frame_uniforms(frame: &Frame3D, view_proj: Mat4) -> Uniforms {
+    Uniforms {
+        view_proj: view_proj.to_cols_array_2d(),
+        light_dir: [frame.light_dir.x, frame.light_dir.y, frame.light_dir.z, 0.0],
+        light_color: [
+            frame.light_color.r,
+            frame.light_color.g,
+            frame.light_color.b,
+            frame.light_intensity,
+        ],
+        ambient: [
+            frame.ambient_color.r,
+            frame.ambient_color.g,
+            frame.ambient_color.b,
+            frame.ambient_intensity,
+        ],
+    }
+}
+
 impl Renderer3D {
     pub async fn new(window: Arc<Window>, present_mode: wgpu::PresentMode) -> Result<Self, String> {
         let size = window.inner_size();
@@ -226,12 +270,9 @@ impl Renderer3D {
             source: wgpu::ShaderSource::Wgsl(include_str!("mesh3d.wgsl").into()),
         });
 
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("uniform_buffer_3d"),
-            size: std::mem::size_of::<Uniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniform_buffer = create_uniform_buffer(&device, "uniform_buffer_3d");
+        let viewmodel_uniform_buffer =
+            create_uniform_buffer(&device, "viewmodel_uniform_buffer_3d");
 
         let uniform_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("uniform_bgl_3d"),
@@ -253,6 +294,15 @@ impl Renderer3D {
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: uniform_buffer.as_entire_binding(),
+            }],
+        });
+
+        let viewmodel_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("viewmodel_uniform_bg_3d"),
+            layout: &uniform_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: viewmodel_uniform_buffer.as_entire_binding(),
             }],
         });
 
@@ -338,19 +388,19 @@ impl Renderer3D {
             cache: None,
         });
 
-        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("vertex_buffer_3d"),
-            size: (MAX_VERTICES * std::mem::size_of::<V3>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let vertex_buffer = create_geometry_buffer(
+            &device,
+            "vertex_buffer_3d",
+            (INITIAL_VERTICES * std::mem::size_of::<V3>()) as u64,
+            wgpu::BufferUsages::VERTEX,
+        );
 
-        let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("index_buffer_3d"),
-            size: (MAX_INDICES * std::mem::size_of::<u32>()) as u64,
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let index_buffer = create_geometry_buffer(
+            &device,
+            "index_buffer_3d",
+            (INITIAL_INDICES * std::mem::size_of::<u32>()) as u64,
+            wgpu::BufferUsages::INDEX,
+        );
 
         let font_bgl = texture_bgl.clone();
         let canvas_pipeline = canvas::pipeline(&device, surface_format, &font_bgl);
@@ -368,6 +418,8 @@ impl Renderer3D {
             index_buffer,
             uniform_buffer,
             uniform_bind_group,
+            viewmodel_uniform_buffer,
+            viewmodel_uniform_bind_group,
             depth_view,
             texture_bind_group_layout: texture_bgl,
             textures: Vec::new(),
@@ -593,44 +645,83 @@ impl Renderer3D {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        let (mesh_target, aspect) = match self.offscreen {
-            Some(ref ofs) => (&ofs.view, ofs.width as f32 / ofs.height as f32),
-            None => (
-                &swap_view,
-                self.surface_config.width as f32 / self.surface_config.height as f32,
-            ),
-        };
-        let vp = frame.camera.view_projection(aspect);
-
-        let uniforms = Uniforms {
-            view_proj: vp.to_cols_array_2d(),
-            light_dir: [frame.light_dir.x, frame.light_dir.y, frame.light_dir.z, 0.0],
-            light_color: [
-                frame.light_color.r,
-                frame.light_color.g,
-                frame.light_color.b,
-                frame.light_intensity,
-            ],
-            ambient: [
-                frame.ambient_color.r,
-                frame.ambient_color.g,
-                frame.ambient_color.b,
-                frame.ambient_intensity,
-            ],
-        };
-
-        self.queue
-            .write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&[uniforms]));
-
-        let (all_verts, all_idxs) =
-            self.build_draw_geometry(&frame.draws, &frame.raw_verts, &frame.raw_idxs);
-        let num_indices = all_idxs.len() as u32;
-
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame3d_encoder"),
             });
+        self.encode_frame_to_view(&mut encoder, frame, &swap_view);
+        self.queue.submit(std::iter::once(encoder.finish()));
+        output.present();
+    }
+
+    pub fn capture_frame_rgba(&mut self, frame: &mut Frame3D) -> Result<CapturedFrame, String> {
+        let width = self.surface_config.width.max(1);
+        let height = self.surface_config.height.max(1);
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("capture_texture_3d"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.surface_config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("capture_frame3d_encoder"),
+            });
+        self.encode_frame_to_view(&mut encoder, frame, &view);
+        read_back_texture(
+            &self.device,
+            &self.queue,
+            encoder,
+            &texture,
+            self.surface_config.format,
+            width,
+            height,
+        )
+    }
+
+    fn encode_frame_to_view(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &mut Frame3D,
+        output_view: &wgpu::TextureView,
+    ) {
+        let aspect = match self.offscreen {
+            Some(ref ofs) => ofs.width as f32 / ofs.height as f32,
+            None => self.surface_config.width as f32 / self.surface_config.height as f32,
+        };
+
+        let (mut all_verts, mut all_idxs) =
+            self.build_draw_geometry(&frame.draws, &frame.raw_verts, &frame.raw_idxs);
+        let world_vertices = all_verts.len() as i32;
+        let world_indices = all_idxs.len() as u32;
+        if !frame.viewmodel.draws.is_empty() {
+            let (vm_verts, vm_idxs) =
+                self.build_viewmodel_geometry(&frame.viewmodel.camera, &frame.viewmodel.draws);
+            all_verts.extend(vm_verts);
+            all_idxs.extend(vm_idxs);
+        }
+        let total_indices = all_idxs.len() as u32;
+        self.upload_geometry(&all_verts, &all_idxs);
+
+        let uniforms = frame_uniforms(frame, frame.camera.view_projection(aspect));
+        self.queue
+            .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+
+        let mesh_target = match self.offscreen {
+            Some(ref ofs) => &ofs.view,
+            None => output_view,
+        };
 
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -657,84 +748,52 @@ impl Renderer3D {
                 multiview_mask: None,
             });
 
-            if num_indices > 0 {
-                self.queue
-                    .write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&all_verts));
-                self.queue
-                    .write_buffer(&self.index_buffer, 0, bytemuck::cast_slice(&all_idxs));
+            if world_indices > 0 {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &self.uniform_bind_group, &[]);
                 pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
                 pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..num_indices, 0, 0..1);
+                pass.draw_indexed(0..world_indices, 0, 0..1);
             }
         }
 
-        if !frame.viewmodel.draws.is_empty() {
-            let vm_vp = frame.viewmodel.camera.view_projection(aspect);
-            let vm_uniforms = Uniforms {
-                view_proj: vm_vp.to_cols_array_2d(),
-                light_dir: [frame.light_dir.x, frame.light_dir.y, frame.light_dir.z, 0.0],
-                light_color: [
-                    frame.light_color.r,
-                    frame.light_color.g,
-                    frame.light_color.b,
-                    frame.light_intensity,
-                ],
-                ambient: [
-                    frame.ambient_color.r,
-                    frame.ambient_color.g,
-                    frame.ambient_color.b,
-                    frame.ambient_intensity,
-                ],
-            };
+        if total_indices > world_indices {
+            let vm_uniforms = frame_uniforms(frame, frame.viewmodel.camera.view_projection(aspect));
+            self.queue.write_buffer(
+                &self.viewmodel_uniform_buffer,
+                0,
+                bytemuck::bytes_of(&vm_uniforms),
+            );
 
-            let (vm_verts, vm_idxs) =
-                self.build_viewmodel_geometry(&frame.viewmodel.camera, &frame.viewmodel.draws);
-            if !vm_idxs.is_empty() {
-                self.queue.write_buffer(
-                    &self.uniform_buffer,
-                    0,
-                    bytemuck::cast_slice(&[vm_uniforms]),
-                );
-                self.queue
-                    .write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vm_verts));
-                self.queue
-                    .write_buffer(&self.index_buffer, 0, bytemuck::cast_slice(&vm_idxs));
-
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("mesh3d_viewmodel_pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: mesh_target,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.depth_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
-                            store: wgpu::StoreOp::Discard,
-                        }),
-                        stencil_ops: None,
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mesh3d_viewmodel_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: mesh_target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
                     }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
 
-                pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-                pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-                pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..vm_idxs.len() as u32, 0, 0..1);
-            }
-
-            self.queue
-                .write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&[uniforms]));
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.viewmodel_uniform_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+            pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(world_indices..total_indices, world_vertices, 0..1);
         }
 
         if let Some(ref ofs) = self.offscreen {
@@ -748,7 +807,7 @@ impl Renderer3D {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("blit_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &swap_view,
+                    view: output_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -794,8 +853,8 @@ impl Renderer3D {
             )));
         canvas::render_pass(
             device,
-            &mut encoder,
-            &swap_view,
+            encoder,
+            output_view,
             canvas_pipeline,
             canvas_vb,
             canvas_vb_capacity,
@@ -805,9 +864,6 @@ impl Renderer3D {
             canvas_viewport,
             |texture_id| textures.get(texture_id).map(|texture| &texture.bind_group),
         );
-
-        self.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
     }
 
     #[allow(dead_code)]
@@ -949,6 +1005,32 @@ impl Renderer3D {
     pub fn set_scale_mode(&self, mode: ScaleMode) {
         if let Some(ref ofs) = self.offscreen {
             ofs.scale_mode.set(mode);
+        }
+    }
+
+    fn upload_geometry(&mut self, vertices: &[V3], indices: &[u32]) {
+        let vertex_bytes: &[u8] = bytemuck::cast_slice(vertices);
+        let index_bytes: &[u8] = bytemuck::cast_slice(indices);
+        if vertex_bytes.len() as u64 > self.vertex_buffer.size() {
+            self.vertex_buffer = create_geometry_buffer(
+                &self.device,
+                "vertex_buffer_3d",
+                (vertex_bytes.len() as u64).next_power_of_two(),
+                wgpu::BufferUsages::VERTEX,
+            );
+        }
+        if index_bytes.len() as u64 > self.index_buffer.size() {
+            self.index_buffer = create_geometry_buffer(
+                &self.device,
+                "index_buffer_3d",
+                (index_bytes.len() as u64).next_power_of_two(),
+                wgpu::BufferUsages::INDEX,
+            );
+        }
+        if !index_bytes.is_empty() {
+            self.queue
+                .write_buffer(&self.vertex_buffer, 0, vertex_bytes);
+            self.queue.write_buffer(&self.index_buffer, 0, index_bytes);
         }
     }
 

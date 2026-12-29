@@ -3126,6 +3126,7 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
     debug::set_log_capacity(config.debug_log_capacity);
 
     let headless = config.headless;
+    let headless_capture_path = config.headless_capture_path.clone();
     let show_fps = config.show_fps;
     let fixed_dt = config.fixed_dt;
     assert!(
@@ -3204,6 +3205,25 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
             let mut headless_frame = Frame3D::new(engine.game_size(), &engine.renderer.fonts[0]);
             game.update(&engine, &mut headless_frame);
             if game.should_exit() {
+                if let Some(path) = &headless_capture_path {
+                    game.render(&engine, &mut headless_frame);
+                    let captured = engine
+                        .renderer
+                        .capture_frame_rgba(&mut headless_frame)
+                        .map_err(|error| format!("failed to capture headless frame: {error}"))?;
+                    if let Some(parent) = path.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                    }
+                    image::save_buffer(
+                        path,
+                        &captured.rgba8,
+                        captured.width,
+                        captured.height,
+                        image::ColorType::Rgba8,
+                    )?;
+                }
                 return Ok(());
             }
             engine.input.end_frame();

@@ -88,6 +88,8 @@ pub struct FpsGame {
     pub next_projectile_pair_id: u32,
     pub projectile_mesh: MeshId,
     pub viewmodel_mesh: MeshId,
+    pub show_viewmodel: bool,
+    pub capture_frames_left: Option<u32>,
 
     pub enemies: Vec<Enemy>,
     pub score: u32,

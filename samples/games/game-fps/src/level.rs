@@ -257,6 +257,8 @@ pub fn build(engine: &mut Engine3D) -> FpsGame {
         next_projectile_pair_id: 1,
         projectile_mesh,
         viewmodel_mesh,
+        show_viewmodel: true,
+        capture_frames_left: None,
         enemies,
         score: 0,
         shoot_sfx,

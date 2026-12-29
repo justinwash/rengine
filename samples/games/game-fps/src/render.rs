@@ -20,7 +20,9 @@ pub fn draw(game: &FpsGame, _engine: &Engine3D, frame: &mut Frame3D) {
     frame.viewmodel.camera.fov_y = VIEWMODEL_FOV_DEG.to_radians();
     frame.viewmodel.camera.z_near = 0.01;
     frame.viewmodel.camera.z_far = 8.0;
-    frame.draw_viewmodel_mesh(game.viewmodel_mesh, Vec3::ZERO);
+    if game.show_viewmodel {
+        frame.draw_viewmodel_mesh(game.viewmodel_mesh, Vec3::ZERO);
+    }
 
     frame.draw_raw(&game.level_verts, &game.level_idxs);
 

@@ -306,6 +306,103 @@ pub struct CapturedFrame {
     pub rgba8: Vec<u8>,
 }
 
+fn padded_bytes_per_row(width: u32) -> u32 {
+    let unpadded = width * BYTES_PER_PIXEL;
+    let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    unpadded.div_ceil(alignment) * alignment
+}
+
+pub(crate) fn read_back_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    mut encoder: wgpu::CommandEncoder,
+    texture: &wgpu::Texture,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> Result<CapturedFrame, String> {
+    let padded_bytes_per_row = padded_bytes_per_row(width);
+    let output_size = padded_bytes_per_row as u64 * height as u64;
+    let readback_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("capture_readback_buffer"),
+        size: output_size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback_buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_bytes_per_row),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+
+    queue.submit(std::iter::once(encoder.finish()));
+
+    let slice = readback_buffer.slice(..);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = sender.send(result.map_err(|error| error.to_string()));
+    });
+    let _ = device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: None,
+    });
+
+    let map_result = receiver
+        .recv()
+        .map_err(|error| format!("capture readback channel failed: {error}"))?;
+    map_result?;
+
+    let mapped = slice.get_mapped_range();
+    let mut rgba8 = vec![0; (width * height * BYTES_PER_PIXEL) as usize];
+    let row_bytes = (width * BYTES_PER_PIXEL) as usize;
+    let padded_row_bytes = padded_bytes_per_row as usize;
+    for row in 0..height as usize {
+        let source_start = row * padded_row_bytes;
+        let source_end = source_start + row_bytes;
+        let dest_start = row * row_bytes;
+        let dest_end = dest_start + row_bytes;
+        rgba8[dest_start..dest_end].copy_from_slice(&mapped[source_start..source_end]);
+    }
+    drop(mapped);
+    readback_buffer.unmap();
+
+    // The capture texture inherits the surface format, which is commonly a
+    // BGRA order on Windows/DX12. The readback above copies raw bytes into an
+    // RGBA-labelled buffer, so swap R and B for BGRA surfaces — otherwise the
+    // saved PNG has red and blue channels flipped versus the real window.
+    if matches!(
+        format,
+        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+    ) {
+        for px in rgba8.chunks_exact_mut(BYTES_PER_PIXEL as usize) {
+            px.swap(0, 2);
+        }
+    }
+
+    Ok(CapturedFrame {
+        width,
+        height,
+        rgba8,
+    })
+}
+
 struct OffscreenTarget {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -791,12 +888,6 @@ impl Renderer {
             view,
             bind_group,
         }
-    }
-
-    fn padded_bytes_per_row(width: u32) -> u32 {
-        let unpadded = width * BYTES_PER_PIXEL;
-        let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        unpadded.div_ceil(alignment) * alignment
     }
 
     /// Give every texture created from now on a mip chain, so art drawn
@@ -1316,15 +1407,6 @@ impl Renderer {
         });
         let capture_view = capture_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let padded_bytes_per_row = Self::padded_bytes_per_row(width);
-        let output_size = padded_bytes_per_row as u64 * height as u64;
-        let readback_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("capture_readback_buffer"),
-            size: output_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1337,77 +1419,15 @@ impl Renderer {
             &capture_view,
             (width, height),
         );
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &capture_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback_buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded_bytes_per_row),
-                    rows_per_image: Some(height),
-                },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-
-        self.queue.submit(std::iter::once(encoder.finish()));
-
-        let slice = readback_buffer.slice(..);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result.map_err(|error| error.to_string()));
-        });
-        let _ = self.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        });
-
-        let map_result = receiver
-            .recv()
-            .map_err(|error| format!("capture readback channel failed: {error}"))?;
-        map_result?;
-
-        let mapped = slice.get_mapped_range();
-        let mut rgba8 = vec![0; (width * height * BYTES_PER_PIXEL) as usize];
-        let row_bytes = (width * BYTES_PER_PIXEL) as usize;
-        let padded_row_bytes = padded_bytes_per_row as usize;
-        for row in 0..height as usize {
-            let source_start = row * padded_row_bytes;
-            let source_end = source_start + row_bytes;
-            let dest_start = row * row_bytes;
-            let dest_end = dest_start + row_bytes;
-            rgba8[dest_start..dest_end].copy_from_slice(&mapped[source_start..source_end]);
-        }
-        drop(mapped);
-        readback_buffer.unmap();
-
-        // The capture texture inherits the surface format, which is commonly a
-        // BGRA order on Windows/DX12. The readback above copies raw bytes into an
-        // RGBA-labelled buffer, so swap R and B for BGRA surfaces — otherwise the
-        // saved PNG has red and blue channels flipped versus the real window.
-        if matches!(
+        read_back_texture(
+            &self.device,
+            &self.queue,
+            encoder,
+            &capture_texture,
             self.surface_config.format,
-            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
-        ) {
-            for px in rgba8.chunks_exact_mut(BYTES_PER_PIXEL as usize) {
-                px.swap(0, 2);
-            }
-        }
-
-        Ok(CapturedFrame {
             width,
             height,
-            rgba8,
-        })
+        )
     }
 
     #[allow(dead_code)]

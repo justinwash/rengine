@@ -23,7 +23,12 @@ pub const VIEWMODEL_FOV_DEG: f32 = 52.0;
 
 impl Game3D for FpsGame {
     fn new(engine: &mut Engine3D) -> Self {
-        let game = level::build(engine);
+        let mut game = level::build(engine);
+        game.show_viewmodel = !has_flag("--no-viewmodel");
+        if arg_value("--capture").is_some() {
+            game.cam_yaw = std::f32::consts::FRAC_PI_2;
+            game.capture_frames_left = Some(3);
+        }
         engine.set_master_volume(0.85);
         engine.set_audio_bus_volume(AudioBus::Music, 0.3);
         engine.set_audio_bus_volume(AudioBus::Effects, 0.95);
@@ -34,6 +39,9 @@ impl Game3D for FpsGame {
     }
 
     fn update(&mut self, engine: &Engine3D, _frame: &mut Frame3D) {
+        if let Some(left) = &mut self.capture_frames_left {
+            *left = left.saturating_sub(1);
+        }
         let dt = engine.dt();
         let jump_pressed = input::jump_pressed(engine);
         let shoot_pressed = input::shoot_pressed(engine);
@@ -68,6 +76,18 @@ impl Game3D for FpsGame {
     fn render(&mut self, engine: &Engine3D, frame: &mut Frame3D) {
         render::draw(self, engine, frame);
     }
+
+    fn should_exit(&self) -> bool {
+        self.capture_frames_left == Some(0)
+    }
+}
+
+fn has_flag(flag: &str) -> bool {
+    std::env::args().any(|a| a == flag)
+}
+
+fn arg_value(flag: &str) -> Option<String> {
+    std::env::args().skip_while(|a| a != flag).nth(1)
 }
 
 fn main() {
@@ -75,6 +95,8 @@ fn main() {
         title: "Rengine FPS".into(),
         width: 1024,
         height: 768,
+        headless: has_flag("--headless"),
+        headless_capture_path: arg_value("--capture").map(Into::into),
         ..Default::default()
     })
     .unwrap();

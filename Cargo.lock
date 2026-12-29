@@ -3232,6 +3232,7 @@ dependencies = [
 name = "rengine-fps"
 version = "0.1.0"
 dependencies = [
+ "image",
  "rengine",
  "winit",
 ]
