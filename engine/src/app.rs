@@ -3006,6 +3006,11 @@ impl Engine3D {
         })
     }
 
+    /// A font that is built into the game.
+    pub fn add_font(&mut self, bytes: &[u8]) -> text::FontId {
+        self.renderer.load_font(bytes)
+    }
+
     pub fn add_audio(&mut self, name: &str, bytes: &[u8]) -> AudioClip {
         self.audio
             .register_clip(PathBuf::from(name), Arc::from(bytes))
@@ -3368,7 +3373,7 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
             while engine.time.consume_fixed_step() {
                 game.fixed_update(&engine);
             }
-            let mut headless_frame = Frame3D::new(engine.game_size(), &engine.renderer.fonts[0]);
+            let mut headless_frame = Frame3D::new(engine.game_size(), &engine.renderer.fonts[..]);
             game.update(&engine, &mut headless_frame);
             if game.should_exit() {
                 if let Some(path) = &headless_capture_path {
@@ -3535,7 +3540,7 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
                     while engine.time.consume_fixed_step() {
                         game.fixed_update(&engine);
                     }
-                    let mut frame = Frame3D::new(engine.game_size(), &engine.renderer.fonts[0]);
+                    let mut frame = Frame3D::new(engine.game_size(), &engine.renderer.fonts[..]);
                     game.update(&engine, &mut frame);
 
                     if game.should_exit() {
@@ -3680,7 +3685,7 @@ where
                 }
             }
 
-            let mut headless_frame = Frame3D::new(engine.game_size(), &engine.renderer.fonts[0]);
+            let mut headless_frame = Frame3D::new(engine.game_size(), &engine.renderer.fonts[..]);
             let op = if let Some(scene) = stack.last_mut() {
                 scene.update(&engine, &mut globals, &mut headless_frame)
             } else {
@@ -3839,7 +3844,7 @@ where
                         }
                     }
 
-                    let mut frame = Frame3D::new(engine.game_size(), &engine.renderer.fonts[0]);
+                    let mut frame = Frame3D::new(engine.game_size(), &engine.renderer.fonts[..]);
 
                     let op = if let Some(scene) = stack.last_mut() {
                         scene.update(&engine, &mut globals, &mut frame)

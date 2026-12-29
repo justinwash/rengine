@@ -1,4 +1,4 @@
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 
 #[derive(Debug, Clone)]
 pub struct Camera3D {
@@ -7,6 +7,9 @@ pub struct Camera3D {
     pub yaw: f32,
 
     pub pitch: f32,
+
+    /// Tilts the picture around its middle. Positive leans to the right.
+    pub roll: f32,
 
     pub fov_y: f32,
 
@@ -21,6 +24,7 @@ impl Camera3D {
             position: Vec3::ZERO,
             yaw: 0.0,
             pitch: 0.0,
+            roll: 0.0,
             fov_y: std::f32::consts::FRAC_PI_3,
             z_near: 0.1,
             z_far: 500.0,
@@ -41,8 +45,9 @@ impl Camera3D {
     }
 
     pub fn view_matrix(&self) -> Mat4 {
-        let target = self.position + self.forward();
-        Mat4::look_at_rh(self.position, target, Vec3::Y)
+        let forward = self.forward();
+        let up = Quat::from_axis_angle(forward, self.roll) * Vec3::Y;
+        Mat4::look_at_rh(self.position, self.position + forward, up)
     }
 
     pub fn projection_matrix(&self, aspect_ratio: f32) -> Mat4 {

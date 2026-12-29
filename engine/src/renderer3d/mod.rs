@@ -203,11 +203,11 @@ pub struct Frame3D {
 
     pub(crate) canvases: Vec<Canvas>,
     screen_size: (u32, u32),
-    atlas: *const FontAtlas,
+    fonts: *const [FontAtlas],
 }
 
 impl Frame3D {
-    pub(crate) fn new(screen_size: (u32, u32), atlas: *const FontAtlas) -> Self {
+    pub(crate) fn new(screen_size: (u32, u32), fonts: *const [FontAtlas]) -> Self {
         Self {
             camera: Camera3D::new(),
             viewmodel: Viewmodel3D::new(),
@@ -231,7 +231,7 @@ impl Frame3D {
             raw_parts: Vec::new(),
             canvases: Vec::new(),
             screen_size,
-            atlas,
+            fonts,
         }
     }
 
@@ -278,11 +278,13 @@ impl Frame3D {
     }
 
     pub fn canvas(&mut self, index: usize) -> &mut Canvas {
-        assert!(!self.atlas.is_null(), "Frame3D font atlas not initialized");
+        assert!(!self.fonts.is_empty(), "Frame3D has no font");
         let ss = self.screen_size;
-        let a = self.atlas;
+        let fonts = self.fonts;
         if index >= self.canvases.len() {
-            self.canvases.resize_with(index + 1, || Canvas::new(ss, a));
+            self.canvases.resize_with(index + 1, || {
+                Canvas::with_fonts(ss, fonts.cast(), fonts)
+            });
         }
         &mut self.canvases[index]
     }

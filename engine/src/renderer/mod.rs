@@ -286,7 +286,10 @@ impl Frame {
                 self.world_targets.push(WorldFrame {
                     target_id: target.id,
                     texture: target.texture,
-                    frame: Frame3D::new((size.0.max(1), size.1.max(1)), self.atlas),
+                    frame: Frame3D::new(
+                        (size.0.max(1), size.1.max(1)),
+                        std::ptr::slice_from_raw_parts(self.atlas, 1),
+                    ),
                 });
                 self.world_targets.len() - 1
             });
