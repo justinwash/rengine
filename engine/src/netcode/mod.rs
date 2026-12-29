@@ -1,5 +1,8 @@
 pub mod transport;
 
+const MAX_TICKS_PER_UPDATE: u32 = 5;
+const AHEAD_SLOWDOWN: f32 = 1.1;
+
 pub use ggrs;
 
 pub trait InputT:
@@ -110,6 +113,7 @@ impl<I: InputT> RollbackSession<I> {
                     .with_num_players(num_players)
                     .with_max_prediction_window(config.max_prediction)
                     .with_input_delay(config.input_delay)
+                    .with_fps(config.fps as usize)?
                     .with_check_distance(check_distance);
                 for p in 0..num_players {
                     builder = builder.add_player(ggrs::PlayerType::Local, p)?;
@@ -126,6 +130,7 @@ impl<I: InputT> RollbackSession<I> {
                     .with_num_players(num_players)
                     .with_max_prediction_window(config.max_prediction)
                     .with_input_delay(config.input_delay)
+                    .with_fps(config.fps as usize)?
                     .with_desync_detection_mode(ggrs::DesyncDetection::On { interval: 1 });
                 let builder = builder.add_player(ggrs::PlayerType::Local, local_player)?;
                 let builder = builder.add_player(
@@ -183,25 +188,46 @@ impl<I: InputT> RollbackSession<I> {
         }
     }
 
+    pub fn frames_ahead(&self) -> i32 {
+        match &self.variant {
+            SessionVariant::P2P(sess) => sess.frames_ahead(),
+            _ => 0,
+        }
+    }
+
+    pub fn ticks_due(&mut self, dt: f32) -> u32 {
+        if self.headless {
+            return 1;
+        }
+        let step = if self.frames_ahead() > 0 {
+            self.fixed_dt * AHEAD_SLOWDOWN
+        } else {
+            self.fixed_dt
+        };
+        let due = consume_ticks(&mut self.accumulator, dt, step);
+        if due == 0 {
+            if let SessionVariant::P2P(sess) = &mut self.variant {
+                sess.poll_remote_clients();
+            }
+        }
+        due
+    }
+
     pub fn update(
         &mut self,
         dt: f32,
         inputs: &[I],
         sim: &mut impl Rollbackable<Input = I>,
     ) -> bool {
-        if !self.headless {
-            self.accumulator += dt;
-            if self.accumulator < self.fixed_dt {
-                if let SessionVariant::P2P(sess) = &mut self.variant {
-                    sess.poll_remote_clients();
-                }
-                return false;
-            }
-            self.accumulator -= self.fixed_dt;
-            if self.accumulator > self.fixed_dt {
-                self.accumulator = 0.0;
-            }
+        let mut advanced = false;
+        for _ in 0..self.ticks_due(dt) {
+            advanced |= self.tick(inputs, sim);
         }
+        advanced
+    }
+
+    pub fn tick(&mut self, inputs: &[I], sim: &mut impl Rollbackable<Input = I>) -> bool {
+        let mut advanced = true;
 
         match &mut self.variant {
             SessionVariant::Local => {
@@ -218,7 +244,10 @@ impl<I: InputT> RollbackSession<I> {
                             handle_request(sim, req);
                         }
                     }
-                    Err(e) => log::error!("GGRS SyncTest error: {e:?}"),
+                    Err(e) => {
+                        log::error!("GGRS SyncTest error: {e:?}");
+                        self.desync_detected = true;
+                    }
                 }
             }
 
@@ -250,23 +279,47 @@ impl<I: InputT> RollbackSession<I> {
                             handle_request(sim, req);
                         }
                     }
-                    Err(ggrs::GgrsError::PredictionThreshold) => {}
-                    Err(ggrs::GgrsError::NotSynchronized) => {}
-                    Err(e) => log::error!("GGRS P2P error: {e:?}"),
+                    Err(
+                        ggrs::GgrsError::PredictionThreshold | ggrs::GgrsError::NotSynchronized,
+                    ) => advanced = false,
+                    Err(e) => {
+                        log::error!("GGRS P2P error: {e:?}");
+                        advanced = false;
+                    }
                 }
             }
         }
 
-        self.frame += 1;
+        if advanced {
+            self.frame += 1;
+        }
 
         if self.headless {
-            if let SessionVariant::P2P(_) = &self.variant {
-                std::thread::sleep(std::time::Duration::from_secs_f32(self.fixed_dt));
+            if let SessionVariant::P2P(sess) = &self.variant {
+                let step = if sess.frames_ahead() > 0 {
+                    self.fixed_dt * AHEAD_SLOWDOWN
+                } else {
+                    self.fixed_dt
+                };
+                std::thread::sleep(std::time::Duration::from_secs_f32(step));
             }
         }
 
-        true
+        advanced
     }
+}
+
+fn consume_ticks(accumulator: &mut f32, dt: f32, step: f32) -> u32 {
+    *accumulator += dt;
+    let mut due = 0;
+    while *accumulator >= step && due < MAX_TICKS_PER_UPDATE {
+        *accumulator -= step;
+        due += 1;
+    }
+    if *accumulator >= step {
+        *accumulator = 0.0;
+    }
+    due
 }
 
 fn handle_request<R: Rollbackable>(sim: &mut R, request: ggrs::GgrsRequest<GgrsConfig<R::Input>>) {
@@ -295,4 +348,37 @@ pub fn fletcher64(data: &[u8]) -> u64 {
         s2 = s2.wrapping_add(s1);
     }
     ((s2 as u64) << 32) | s1 as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn total_ticks(render_fps: u32, seconds: u32) -> u32 {
+        let mut accumulator = 0.0;
+        (0..render_fps * seconds)
+            .map(|_| consume_ticks(&mut accumulator, 1.0 / render_fps as f32, 1.0 / 60.0))
+            .sum()
+    }
+
+    #[test]
+    fn game_speed_does_not_depend_on_frame_rate() {
+        for render_fps in [20, 30, 45, 60, 144, 240] {
+            let ticks = total_ticks(render_fps, 10);
+            assert!(
+                (598..=600).contains(&ticks),
+                "{render_fps} fps ran {ticks} ticks in 10 s"
+            );
+        }
+    }
+
+    #[test]
+    fn long_stall_is_capped_and_dropped() {
+        let mut accumulator = 0.0;
+        assert_eq!(
+            consume_ticks(&mut accumulator, 3.0, 1.0 / 60.0),
+            MAX_TICKS_PER_UPDATE
+        );
+        assert_eq!(accumulator, 0.0);
+    }
 }

@@ -68,8 +68,12 @@ impl Game3D for FpsMpGame {
         let build = level::build(engine);
         let sim = FpsSim::new(build.walls, build.door_defs, build.spawn_points);
 
+        let me = &sim.players[session.local_player()];
+        let local_input = input::LocalInput::new(me.yaw, me.pitch);
+
         FpsMpGame {
             sim,
+            local_input,
             session,
             level_verts: build.level_verts,
             level_idxs: build.level_idxs,
@@ -83,24 +87,25 @@ impl Game3D for FpsMpGame {
     }
 
     fn update(&mut self, engine: &Engine3D, _frame: &mut Frame3D) {
-        let num = self.session.num_players();
-        let frame = self.demo_frame;
+        self.local_input.sample(engine);
 
-        let mut inputs = Vec::with_capacity(num);
-        for p in 0..num {
-            let inp = if self.demo_mode {
-                bot::bot_input(&self.sim, frame, p as u32)
-            } else if p == self.session.local_player() {
-                input::sample_from_engine(engine)
-            } else {
-                FpsInput::default()
-            };
-            inputs.push(inp);
-        }
+        for _ in 0..self.session.ticks_due(engine.dt()) {
+            let inputs: Vec<FpsInput> = (0..self.session.num_players())
+                .map(|p| {
+                    if self.demo_mode {
+                        bot::bot_input(&self.sim, self.demo_frame, p as u32)
+                    } else if p == self.session.local_player() {
+                        self.local_input.for_tick()
+                    } else {
+                        FpsInput::default()
+                    }
+                })
+                .collect();
 
-        let ticked = self.session.update(engine.dt(), &inputs, &mut self.sim);
-        if ticked && self.demo_mode {
-            self.demo_frame += 1;
+            if self.session.tick(&inputs, &mut self.sim) {
+                self.local_input.tick_sent();
+                self.demo_frame += 1;
+            }
         }
 
         if !self.printed_result && self.session.max_frames_reached() {

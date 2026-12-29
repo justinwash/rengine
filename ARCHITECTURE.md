@@ -700,9 +700,9 @@ The frame is populated via:
 1. Compute view-projection from `frame.camera`.
 2. Upload uniforms (VP matrix + lighting).
 3. **Build geometry:** `build_draw_geometry()` iterates all `DrawCmd3D`s, copies each mesh's vertices with position offset applied CPU-side, and concatenates all indices with base offsets. Raw vertices/indices are appended after.
-4. Upload concatenated vertices + indices to GPU buffers.
+4. Append the viewmodel geometry, if any, after the world geometry and upload both together. The buffers grow when a frame needs more room.
 5. Render pass with clear + depth attachment.
-6. If viewmodel draws exist: a second render pass with the viewmodel camera's VP matrix and depth cleared to 1.0 (viewmodel always renders on top).
+6. If viewmodel draws exist: a second render pass over the viewmodel's index range, with its own uniform buffer (the viewmodel camera's VP matrix) and depth cleared to 1.0 (viewmodel always renders on top). Each buffer is written once per frame, because every queue write lands before any pass runs.
 7. Canvas overlay pass.
 
 ### 5.3 [`Viewmodel3D`](https://github.com/justinwash/rengine/blob/master/engine/src/renderer3d/mod.rs#L35) Rendering
@@ -718,6 +718,8 @@ let world_normal = camera_from_view.transform_vector3(normal).normalize_or_zero(
 ```
 
 The viewmodel pass clears depth but **loads** the existing color (preserving the world render), then renders the viewmodel geometry on top.
+
+`run3d` honours `headless_capture_path`: when a headless game exits, its last frame is rendered to a texture and saved as a PNG.
 
 ### 5.4 The mesh3d.wgsl Shader
 
@@ -2086,14 +2088,22 @@ pub struct RollbackSession<I: InputT> {
 - **`SyncTest { check_distance }`** — Runs all players locally and uses GGRS sync testing to validate determinism.
 - **`Online(`[`OnlineConfig`](https://github.com/justinwash/rengine/blob/master/engine/src/netcode/mod.rs#L39)`)`** — Real P2P rollback over UDP.
 
-**[`update(dt, inputs, sim)`](https://github.com/justinwash/rengine/blob/master/engine/src/netcode/mod.rs#L186)** — The central tick function:
+**The tick loop** is split in two so a game can build fresh input for every tick:
 
-1. Accumulates `dt` into the fixed-timestep accumulator.
-2. If not enough time has passed, just polls remote clients (P2P) and returns `false`.
-3. Otherwise, subtracts `fixed_dt` from accumulator and processes one tick.
-4. For Local: directly calls `sim.advance(inputs)`.
-5. For SyncTest/P2P: feeds inputs to GGRS, advances the session, and handles save/load/advance requests via `handle_request()`.
-6. Returns `true` if a tick was processed.
+```rust
+for _ in 0..session.ticks_due(engine.dt()) {
+    let inputs = build_inputs();
+    if session.tick(&inputs, &mut sim) {
+        // the input was used, so clear any latched button presses
+    }
+}
+```
+
+- `ticks_due(dt)` accumulates time and returns how many ticks to run, up to 5. Time beyond that is dropped. When none are due it still polls the remote peer. While this peer is ahead of the other, each tick is stretched by 10% until they line up.
+- `tick(inputs, sim)` runs one tick and returns `false` if the session could not advance, because it is still synchronizing or has reached the prediction limit.
+- `update(dt, inputs, sim)` runs both with the same input for every tick.
+
+Frames often outnumber ticks, so sample input every rendered frame: accumulate the view direction, and hold button presses until a tick uses them. Send the absolute view direction, not mouse movement, because GGRS repeats the last input when a packet is late. `game-fps-mp/src/input.rs` shows the pattern.
 
 **GGRS request handling:**
 

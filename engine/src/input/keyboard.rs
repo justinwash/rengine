@@ -171,6 +171,10 @@ impl InputState {
         self.handle_mouse_button(button, state);
     }
 
+    pub fn inject_mouse_motion(&mut self, dx: f64, dy: f64) {
+        self.handle_mouse_motion(dx, dy);
+    }
+
     /// Inject a synthetic mouse-wheel turn for this frame, in the same units
     /// [`InputState::scroll_delta`] reports (lines; positive `dy` is up).
     pub fn inject_scroll(&mut self, dx: f32, dy: f32) {

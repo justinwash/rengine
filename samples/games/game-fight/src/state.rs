@@ -19,6 +19,7 @@ impl FightInput {
     pub const CROUCH: u8 = 0b00_1000;
     pub const PUNCH: u8 = 0b01_0000;
     pub const KICK: u8 = 0b10_0000;
+    pub const PRESSES: u8 = Self::JUMP | Self::PUNCH | Self::KICK;
 
     pub fn left(self) -> bool {
         self.flags & Self::LEFT != 0
@@ -160,6 +161,7 @@ pub struct FighterTextures {
 pub struct FightGame {
     pub sim: FightSim,
     pub session: RollbackSession<FightInput>,
+    pub latched: [u8; 2],
     pub p1_tex: FighterTextures,
     pub p2_tex: FighterTextures,
     pub floor_tex: TextureId,

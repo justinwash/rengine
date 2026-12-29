@@ -10,7 +10,7 @@ use rengine::{
     AudioBus, AxisMapping, Binding, Engine, EngineConfig, Frame, Game, GamepadAxis, GamepadButton,
     KeyCode, OnlineConfig, RollbackConfig, RollbackSession, SessionMode,
 };
-use state::{FightGame, FightSim, FighterTextures};
+use state::{FightGame, FightInput, FightSim, FighterTextures};
 
 pub const SCREEN_W: u32 = 800;
 pub const SCREEN_H: u32 = 480;
@@ -174,6 +174,7 @@ impl Game for FightGame {
         FightGame {
             sim: FightSim::new(),
             session,
+            latched: [0; 2],
             p1_tex: FighterTextures {
                 texture: blue_sheet.texture,
                 idle: blue_sheet.uv_rect(0, 0),
@@ -203,28 +204,36 @@ impl Game for FightGame {
         let prev_p1_hp = self.sim.p1.hp;
         let prev_p2_hp = self.sim.p2.hp;
         let prev_round_pause = self.sim.round_pause;
-        let num = self.session.num_players();
-        let frame = self.demo_frame;
-        let demo = self.demo_mode;
-
-        let mut inputs = Vec::with_capacity(num);
-        for p in 0..num {
-            let input = if demo {
-                let (me, opp) = if p == 0 {
-                    (&self.sim.p1, &self.sim.p2)
-                } else {
-                    (&self.sim.p2, &self.sim.p1)
-                };
-                bot::bot_input(me, opp, frame, p as u32)
-            } else {
-                input::sample_from_engine(engine, p)
-            };
-            inputs.push(input);
+        let sampled = [0, 1].map(|p| input::sample_from_engine(engine, p));
+        for (latched, input) in self.latched.iter_mut().zip(&sampled) {
+            *latched |= input.flags & FightInput::PRESSES;
         }
 
-        let ticked = self.session.update(engine.dt(), &inputs, &mut self.sim);
-        if ticked && self.demo_mode {
-            self.demo_frame += 1;
+        let mut ticked = false;
+        for _ in 0..self.session.ticks_due(engine.dt()) {
+            let inputs: Vec<FightInput> = (0..self.session.num_players())
+                .map(|p| {
+                    if self.demo_mode {
+                        let (me, opp) = if p == 0 {
+                            (&self.sim.p1, &self.sim.p2)
+                        } else {
+                            (&self.sim.p2, &self.sim.p1)
+                        };
+                        bot::bot_input(me, opp, self.demo_frame, p as u32)
+                    } else {
+                        FightInput {
+                            flags: (sampled[p].flags & !FightInput::PRESSES) | self.latched[p],
+                            ..sampled[p]
+                        }
+                    }
+                })
+                .collect();
+
+            if self.session.tick(&inputs, &mut self.sim) {
+                ticked = true;
+                self.latched = [0; 2];
+                self.demo_frame += 1;
+            }
         }
 
         if ticked {
@@ -291,6 +300,7 @@ fn main() {
         width: SCREEN_W,
         height: SCREEN_H,
         headless,
+        headless_capture_path: arg_value("--capture").map(Into::into),
         ..Default::default()
     })
     .unwrap();

@@ -1,9 +1,11 @@
 use rengine::{MeshId, RollbackSession, Vertex3D};
 use serde::{Deserialize, Serialize};
 
+use crate::input::LocalInput;
 use crate::{MAX_HP, PLAYER_HEIGHT};
 
-pub const LOOK_SCALE: f32 = 4096.0;
+const YAW_STEPS: f32 = 65536.0;
+const PITCH_SCALE: f32 = 32767.0 / std::f32::consts::FRAC_PI_2;
 
 #[repr(C)]
 #[derive(
@@ -12,8 +14,8 @@ pub const LOOK_SCALE: f32 = 4096.0;
 pub struct FpsInput {
     pub flags: u8,
     pub _pad: u8,
-    pub look_dx: i16,
-    pub look_dy: i16,
+    pub yaw: u16,
+    pub pitch: i16,
     pub _pad2: [u8; 2],
 }
 
@@ -44,18 +46,21 @@ impl FpsInput {
         self.flags & Self::SHOOT != 0
     }
 
-    pub fn encode_look(dx: f32, dy: f32) -> (i16, i16) {
+    pub fn encode_view(yaw: f32, pitch: f32) -> (u16, i16) {
+        let turns = yaw / std::f32::consts::TAU;
+        let wrapped = turns - turns.floor();
         (
-            (dx * LOOK_SCALE).clamp(-32767.0, 32767.0) as i16,
-            (dy * LOOK_SCALE).clamp(-32767.0, 32767.0) as i16,
+            (wrapped * YAW_STEPS).round() as u32 as u16,
+            (pitch * PITCH_SCALE).round().clamp(-32767.0, 32767.0) as i16,
         )
     }
 
-    pub fn decode_look_dx(self) -> f32 {
-        self.look_dx as f32 / LOOK_SCALE
+    pub fn view_yaw(self) -> f32 {
+        self.yaw as f32 / YAW_STEPS * std::f32::consts::TAU
     }
-    pub fn decode_look_dy(self) -> f32 {
-        self.look_dy as f32 / LOOK_SCALE
+
+    pub fn view_pitch(self) -> f32 {
+        self.pitch as f32 / PITCH_SCALE
     }
 }
 
@@ -218,6 +223,7 @@ impl FpsSim {
 
 pub struct FpsMpGame {
     pub sim: FpsSim,
+    pub local_input: LocalInput,
     pub session: RollbackSession<FpsInput>,
 
     pub level_verts: Vec<Vertex3D>,

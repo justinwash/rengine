@@ -24,18 +24,15 @@ impl FpsSim {
                     self.players[i].hp = MAX_HP;
                     self.players[i].on_ground = true;
                     self.players[i].shoot_cooldown = 0.0;
-                    self.players[i].yaw = if i == 0 { 0.0 } else { std::f32::consts::PI };
-                    self.players[i].pitch = 0.0;
                 }
                 continue;
             }
 
             let input = inputs[i];
 
-            self.players[i].yaw += input.decode_look_dx();
             let max_pitch = 89.0_f32.to_radians();
-            self.players[i].pitch =
-                (self.players[i].pitch + input.decode_look_dy()).clamp(-max_pitch, max_pitch);
+            self.players[i].yaw = input.view_yaw();
+            self.players[i].pitch = input.view_pitch().clamp(-max_pitch, max_pitch);
 
             let yaw = self.players[i].yaw;
             let forward = Vec3::new(yaw.sin(), 0.0, -yaw.cos());

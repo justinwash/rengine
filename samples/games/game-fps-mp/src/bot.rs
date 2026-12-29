@@ -27,10 +27,10 @@ pub fn bot_input(sim: &FpsSim, frame: u32, player: u32) -> FpsInput {
     let pitch_err = target_pitch - me.pitch;
 
     let smoothing = 0.15_f32;
-    let dyaw = yaw_err * smoothing;
-    let dpitch = pitch_err * smoothing;
-
-    let (look_dx, look_dy) = FpsInput::encode_look(dyaw, dpitch);
+    let (yaw, pitch) = FpsInput::encode_view(
+        me.yaw + yaw_err * smoothing,
+        me.pitch + pitch_err * smoothing,
+    );
 
     let mut flags = 0u8;
 
@@ -69,8 +69,8 @@ pub fn bot_input(sim: &FpsSim, frame: u32, player: u32) -> FpsInput {
     FpsInput {
         flags,
         _pad: 0,
-        look_dx,
-        look_dy,
+        yaw,
+        pitch,
         _pad2: [0; 2],
     }
 }

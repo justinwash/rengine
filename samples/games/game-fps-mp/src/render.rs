@@ -12,8 +12,13 @@ pub fn draw(game: &FpsMpGame, engine: &Engine3D, frame: &mut Frame3D) {
     frame.ambient_intensity = 0.4;
 
     frame.camera.position = Vec3::new(player.x, player.y, player.z);
-    frame.camera.yaw = player.yaw;
-    frame.camera.pitch = player.pitch;
+    if game.demo_mode {
+        frame.camera.yaw = player.yaw;
+        frame.camera.pitch = player.pitch;
+    } else {
+        frame.camera.yaw = game.local_input.yaw;
+        frame.camera.pitch = game.local_input.pitch;
+    }
 
     frame.draw_raw(&game.level_verts, &game.level_idxs);
 
