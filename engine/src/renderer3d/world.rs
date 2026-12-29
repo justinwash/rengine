@@ -350,6 +350,16 @@ impl WorldRenderer {
         self.meshes[id.0] = GpuMesh::new(device, vertices, indices);
     }
 
+    pub(crate) fn replace_meshes(
+        &mut self,
+        device: &wgpu::Device,
+        new_meshes: &mut Vec<(MeshId, Vec<V3>, Vec<u32>)>,
+    ) {
+        for (id, vertices, indices) in new_meshes.drain(..) {
+            self.replace_mesh(device, id, &vertices, &indices);
+        }
+    }
+
     pub(crate) fn encode(
         &self,
         device: &wgpu::Device,

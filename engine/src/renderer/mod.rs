@@ -1006,14 +1006,20 @@ impl Renderer {
     /// startup, where building each chain in turn is most of the wait.
     pub fn create_textures(&mut self, items: &[(u32, u32, &[u8])]) -> Vec<TextureId> {
         for (w, h, pixels) in items {
-            assert_eq!(pixels.len(), (w * h * 4) as usize, "pixel data length must match width × height × 4");
+            assert_eq!(
+                pixels.len(),
+                (w * h * 4) as usize,
+                "pixel data length must match width × height × 4"
+            );
         }
         let mipmaps = self.mipmaps;
         let chain_of = |&(w, h, pixels): &(u32, u32, &[u8])| match mipmaps {
             true => mip_chain(w, h, pixels),
             false => vec![(w, h, pixels.to_vec())],
         };
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).max(1);
+        let threads = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .max(1);
         let chunk = items.len().div_ceil(threads).max(1);
         let chains: Vec<Vec<(u32, u32, Vec<u8>)>> = std::thread::scope(|scope| {
             let handles: Vec<_> = items
@@ -1111,9 +1117,11 @@ impl Renderer {
     fn render_world_to_texture(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        target: &WorldFrame,
+        target: &mut WorldFrame,
     ) {
-        self.world_renderer();
+        let device = self.device.clone();
+        self.world_renderer()
+            .replace_meshes(&device, &mut target.frame.new_meshes);
         let world = self.world.as_ref().unwrap();
         let (width, height) = target.frame.screen_size();
         let view = self.world_views[target.target_id]
@@ -1283,7 +1291,12 @@ impl Renderer {
         // Its own vertex buffer, not the screen's: buffer writes all land
         // before the frame's commands run, so a target drawn from the shared
         // buffer would draw whatever the screen's canvas wrote there last.
-        let count = frame.canvases.iter().map(|c| c.vertices().len()).sum::<usize>().max(1);
+        let count = frame
+            .canvases
+            .iter()
+            .map(|c| c.vertices().len())
+            .sum::<usize>()
+            .max(1);
         let mut target_vb = canvas::vertex_buffer(device, count);
         let mut target_vb_capacity = count;
         let canvas_vb = &mut target_vb;
@@ -1315,7 +1328,7 @@ impl Renderer {
         frame: &mut Frame,
         active_targets: &mut Vec<usize>,
     ) {
-        for target in &frame.world_targets {
+        for target in &mut frame.world_targets {
             self.render_world_to_texture(encoder, target);
         }
         for target_frame in &mut frame.render_targets {
@@ -1774,7 +1787,12 @@ fn mip_chain(width: u32, height: u32, pixels: &[u8]) -> Vec<(u32, u32, Vec<u8>)>
         .chunks_exact(4)
         .map(|p| {
             let a = p[3] as f32 / 255.0;
-            [to_lin[p[0] as usize] * a, to_lin[p[1] as usize] * a, to_lin[p[2] as usize] * a, a]
+            [
+                to_lin[p[0] as usize] * a,
+                to_lin[p[1] as usize] * a,
+                to_lin[p[2] as usize] * a,
+                a,
+            ]
         })
         .collect();
 

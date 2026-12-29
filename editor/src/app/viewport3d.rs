@@ -151,6 +151,11 @@ pub(crate) fn tidy(value: f32) -> f32 {
     }
 }
 
+fn in_the_way(node: &SceneNode3D, eye: Vec3) -> bool {
+    let marker = matches!(node.kind, SceneNodeKind::Camera3d | SceneNodeKind::Light3d);
+    marker && node.position.distance(eye) < 1.0
+}
+
 fn body(node: &SceneNode3D) -> SceneNode3D {
     let mut body = node.clone();
     match node.kind {
@@ -203,7 +208,7 @@ impl RengineNativeEditor {
     fn eye(&self, viewport: PanelRect) -> Eye {
         let camera = self.active_scene_tab().camera3d.clone();
         Eye {
-            camera: camera.unwrap_or_else(|| framing_camera(&self.world().nodes)),
+            camera: camera.unwrap_or_else(|| opening_camera(&self.world())),
             viewport,
         }
     }
@@ -223,6 +228,9 @@ impl RengineNativeEditor {
             .filter(|node| node.visible && node.kind != SceneNodeKind::Group)
             .filter_map(|node| {
                 let body = body(node);
+                if in_the_way(node, origin) {
+                    return None;
+                }
                 let hit = body.ray_hit(origin, ray)?.0;
                 let hollow = node.kind == SceneNodeKind::Volume3d;
                 Some((hollow, hit, node.id))
@@ -343,7 +351,8 @@ impl RengineNativeEditor {
 
     pub(crate) fn update_viewport_3d(&mut self, engine: &Engine, viewport: PanelRect) {
         if self.active_scene_tab().camera3d.is_none() {
-            self.frame_scene_3d();
+            let camera = opening_camera(&self.world());
+            self.active_scene_tab_mut().camera3d = Some(camera);
         }
         let input = engine.input();
         let mouse = engine.mouse_screen_pos();
@@ -576,7 +585,7 @@ impl RengineNativeEditor {
                 let camera = tab
                     .camera3d
                     .clone()
-                    .unwrap_or_else(|| framing_camera(&world.nodes));
+                    .unwrap_or_else(|| opening_camera(&world));
                 floor_point(camera.position, camera.forward(), 0.0)
                     .filter(|point| point.distance(camera.position) < 60.0)
                     .unwrap_or(camera.position + camera.forward() * 8.0)
@@ -686,7 +695,9 @@ impl RengineNativeEditor {
             }
         }
 
-        for node in world.nodes.iter().filter(|node| node.visible) {
+        let eye = view.camera.position;
+        let shown = |node: &&SceneNode3D| node.visible && !in_the_way(node, eye);
+        for node in world.nodes.iter().filter(shown) {
             if matches!(
                 node.kind,
                 SceneNodeKind::Block3d | SceneNodeKind::Volume3d | SceneNodeKind::Group
@@ -856,6 +867,12 @@ fn framing_distance(nodes: &[SceneNode3D]) -> f32 {
     (bounds(nodes).1 * 1.9).max(4.0)
 }
 
+fn opening_camera(world: &SceneWorld3D) -> Camera3D {
+    world
+        .camera()
+        .unwrap_or_else(|| framing_camera(&world.nodes))
+}
+
 fn framing_camera(nodes: &[SceneNode3D]) -> Camera3D {
     let mut camera = Camera3D::new();
     camera.yaw = 0.6;
@@ -878,6 +895,19 @@ mod tests {
             camera,
             viewport: PanelRect::new(-100.0, -300.0, 640.0, 400.0),
         }
+    }
+
+    #[test]
+    fn a_scene_opens_from_its_own_camera() {
+        let world = SceneWorld3D::from_json(
+            r#"{"nodes":[{"id":1,"name":"eye","kind":"Camera3d",
+                "transform3d":{"position":[3,4,5]}}]}"#,
+        )
+        .unwrap();
+        let eye = opening_camera(&world).position;
+        assert_eq!(eye, Vec3::new(3.0, 4.0, 5.0));
+        assert!(in_the_way(&world.nodes[0], eye));
+        assert!(!in_the_way(&world.nodes[0], Vec3::ZERO));
     }
 
     #[test]

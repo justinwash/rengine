@@ -102,6 +102,7 @@ pub struct Frame3D {
     pub ambient_color: Color,
     pub ambient_intensity: f32,
     pub(crate) draws: Vec<DrawCmd3D>,
+    pub(crate) new_meshes: Vec<(MeshId, Vec<V3>, Vec<u32>)>,
 
     pub(crate) raw_verts: Vec<V3>,
     pub(crate) raw_idxs: Vec<u32>,
@@ -123,6 +124,7 @@ impl Frame3D {
             ambient_color: Color::WHITE,
             ambient_intensity: 0.3,
             draws: Vec::with_capacity(256),
+            new_meshes: Vec::new(),
             raw_verts: Vec::new(),
             raw_idxs: Vec::new(),
             canvases: Vec::new(),
@@ -133,6 +135,10 @@ impl Frame3D {
 
     pub fn screen_size(&self) -> (u32, u32) {
         self.screen_size
+    }
+
+    pub fn replace_mesh(&mut self, mesh: MeshId, vertices: Vec<V3>, indices: Vec<u32>) {
+        self.new_meshes.push((mesh, vertices, indices));
     }
 
     pub fn draw_mesh(&mut self, mesh: MeshId, position: Vec3) {
@@ -539,6 +545,8 @@ impl Renderer3D {
         frame: &mut Frame3D,
         output_view: &wgpu::TextureView,
     ) {
+        self.world
+            .replace_meshes(&self.device, &mut frame.new_meshes);
         let mesh_target = match self.offscreen {
             Some(ref ofs) => &ofs.view,
             None => output_view,
