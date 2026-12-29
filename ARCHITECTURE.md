@@ -228,9 +228,10 @@ pub struct EngineConfig {
     pub width: u32,         // Initial window width in logical pixels
     pub height: u32,        // Initial window height in logical pixels
     pub vsync: bool,        // false → AutoNoVsync; true → AutoVsync
-    pub max_fps: Option<u32>, // 3D loops only; None → unlimited
+    pub max_fps: Option<u32>, // 3D loops only; None → unlimited. Engine3D::set_max_fps changes it later
     pub fullscreen: bool,   // 3D loops only; borderless
     pub background: bool,   // 3D loops only; don't take focus or the mouse
+    pub escape_quits: bool, // 3D loops only; false → Esc is an ordinary key
     pub prefer_dx12: bool,  // 3D loops only; DX12 before Vulkan on real Windows, not Wine/Proton
     pub headless: bool,     // Skip window creation visibility + mute audio
     pub hot_reload: bool,   // File-watching for assets at runtime
@@ -419,7 +420,7 @@ window.set_cursor_visible(false);
 engine.mouse_captured = true;
 ```
 
-The `DeviceEvent::MouseMotion` handler accumulates deltas into `input.mouse_delta` **only when** `engine.mouse_captured` is true. Pressing `Escape` releases the mouse; clicking re-captures it. When the window loses focus, the mouse is released; when it regains focus, the mouse is re-captured.
+The `DeviceEvent::MouseMotion` handler accumulates deltas into `input.mouse_delta` **only when** `engine.mouse_captured` is true. Pressing `Escape` releases the mouse, and pressing it again quits; clicking re-captures it. With `EngineConfig::escape_quits` off, the key goes only to the game, which can open its own menu. When the window loses focus, the mouse is released; when it regains focus, the mouse is re-captured.
 
 ---
 
@@ -2154,7 +2155,7 @@ pub trait Transport {
 }
 ```
 
-`SessionMode::Online` uses `UdpTransport`. `SessionMode::OnlineOver` takes any other transport.
+`SessionMode::Online` uses `UdpTransport`. `SessionMode::OnlineOver` takes any other transport. `UdpTransport::over(socket)` wraps a socket that is already open, so a lobby can hand the connection it made straight to the match.
 
 `PacketSocket` sits between the transport and GGRS and adds two things:
 

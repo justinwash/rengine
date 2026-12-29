@@ -21,7 +21,10 @@ pub struct UdpTransport {
 
 impl UdpTransport {
     pub fn bind(port: u16) -> std::io::Result<Self> {
-        let socket = UdpSocket::bind(("0.0.0.0", port))?;
+        Self::over(UdpSocket::bind(("0.0.0.0", port))?)
+    }
+
+    pub fn over(socket: UdpSocket) -> std::io::Result<Self> {
         socket.set_nonblocking(true)?;
         Ok(Self {
             socket,

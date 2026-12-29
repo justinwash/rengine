@@ -581,6 +581,9 @@ pub struct EngineConfig {
     pub fullscreen: bool,
     /// Open the 3D loops' window without taking focus or the mouse.
     pub background: bool,
+    /// In 3D games, whether Esc frees the mouse and then quits. Turn it off to
+    /// open a menu with it instead.
+    pub escape_quits: bool,
     /// Try DirectX 12 before Vulkan in the 3D loops, on real Windows only
     /// (not Wine or Proton). `WGPU_BACKEND` still overrides it.
     pub prefer_dx12: bool,
@@ -616,6 +619,7 @@ impl Default for EngineConfig {
             max_fps: None,
             fullscreen: false,
             background: false,
+            escape_quits: true,
             prefer_dx12: false,
             headless: false,
             hot_reload: true,
@@ -2581,11 +2585,15 @@ struct FrameLimiter {
 
 impl FrameLimiter {
     fn new(max_fps: Option<u32>) -> Self {
-        let interval = max_fps.map_or(0.0, |fps| 1.0 / fps.max(1) as f64);
         Self {
-            interval: std::time::Duration::from_secs_f64(interval),
+            interval: Self::interval(max_fps),
             next: std::time::Instant::now(),
         }
+    }
+
+    fn interval(max_fps: Option<u32>) -> std::time::Duration {
+        let seconds = max_fps.map_or(0.0, |fps| 1.0 / fps.max(1) as f64);
+        std::time::Duration::from_secs_f64(seconds)
     }
 
     fn time_left(&mut self, now: std::time::Instant) -> Option<std::time::Duration> {
@@ -2640,6 +2648,7 @@ pub struct Engine3D {
     window_height: u32,
     render_resolution: Option<(u32, u32)>,
     mouse_captured: bool,
+    max_fps: std::cell::Cell<Option<u32>>,
     hot_reload_enabled: bool,
     /// When the files were last checked for changes.
     reload_check: ReloadCheck,
@@ -2653,6 +2662,10 @@ impl Engine3D {
     pub fn set_fullscreen(&self, enabled: bool) {
         let mode = enabled.then_some(winit::window::Fullscreen::Borderless(None));
         self.window.set_fullscreen(mode);
+    }
+
+    pub fn set_max_fps(&self, max_fps: Option<u32>) {
+        self.max_fps.set(max_fps);
     }
 
     pub fn is_fullscreen(&self) -> bool {
@@ -3303,6 +3316,7 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
         window_height,
         render_resolution: render_res,
         mouse_captured: false,
+        max_fps: std::cell::Cell::new(config.max_fps),
         hot_reload_enabled: config.hot_reload,
         reload_check: ReloadCheck::default(),
         debug_ui: DebugUiState::new(config.show_debug_overlay).with_hotkeys(config.debug_hotkeys),
@@ -3407,8 +3421,12 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
                         &mut engine.input,
                         &mut engine.debug_ui,
                         &event,
-                        DebugEscapeHandling::ExitOrReleaseMouseCapture {
-                            mouse_captured: engine.mouse_captured,
+                        if config.escape_quits {
+                            DebugEscapeHandling::ExitOrReleaseMouseCapture {
+                                mouse_captured: engine.mouse_captured,
+                            }
+                        } else {
+                            DebugEscapeHandling::None
                         },
                     ) {
                         Debug3DKeyboardOutcome::None => {}
@@ -3516,6 +3534,7 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
             },
 
             Event::AboutToWait => {
+                limiter.interval = FrameLimiter::interval(engine.max_fps.get());
                 request_next_frame(&window, &mut limiter);
             }
 
@@ -3600,6 +3619,7 @@ where
         window_height,
         render_resolution: render_res,
         mouse_captured: false,
+        max_fps: std::cell::Cell::new(config.max_fps),
         hot_reload_enabled: config.hot_reload,
         reload_check: ReloadCheck::default(),
         debug_ui: DebugUiState::new(config.show_debug_overlay).with_hotkeys(config.debug_hotkeys),
@@ -3702,8 +3722,12 @@ where
                         &mut engine.input,
                         &mut engine.debug_ui,
                         &event,
-                        DebugEscapeHandling::ExitOrReleaseMouseCapture {
-                            mouse_captured: engine.mouse_captured,
+                        if config.escape_quits {
+                            DebugEscapeHandling::ExitOrReleaseMouseCapture {
+                                mouse_captured: engine.mouse_captured,
+                            }
+                        } else {
+                            DebugEscapeHandling::None
                         },
                     ) {
                         Debug3DKeyboardOutcome::None => {}
@@ -3824,6 +3848,7 @@ where
             },
 
             Event::AboutToWait => {
+                limiter.interval = FrameLimiter::interval(engine.max_fps.get());
                 request_next_frame(&window, &mut limiter);
             }
 
