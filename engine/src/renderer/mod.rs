@@ -476,6 +476,22 @@ fn pick_backends(prefer_dx12: bool) -> Vec<wgpu::Backends> {
     backends
 }
 
+fn env_number(name: &str) -> Option<u32> {
+    std::env::var(name).ok()?.parse().ok()
+}
+
+fn present_mode_from_env() -> Option<wgpu::PresentMode> {
+    match std::env::var("RENGINE_PRESENT_MODE").ok()?.as_str() {
+        "fifo" => Some(wgpu::PresentMode::Fifo),
+        "mailbox" => Some(wgpu::PresentMode::Mailbox),
+        "immediate" => Some(wgpu::PresentMode::Immediate),
+        other => {
+            log::warn!("RENGINE_PRESENT_MODE: unknown value {other}");
+            None
+        }
+    }
+}
+
 #[cfg(windows)]
 fn running_under_wine() -> bool {
     use std::ffi::{c_char, c_void};
@@ -575,11 +591,17 @@ pub(crate) async fn init_device(
             format: surface_format,
             width: width.max(1),
             height: height.max(1),
-            present_mode,
+            present_mode: present_mode_from_env().unwrap_or(present_mode),
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: env_number("RENGINE_FRAME_LATENCY").unwrap_or(2),
         };
+        log::info!(
+            "present mode {:?}, frame latency {}, offered {:?}",
+            surface_config.present_mode,
+            surface_config.desired_maximum_frame_latency,
+            caps.present_modes
+        );
         surface.configure(&device, &surface_config);
         log::info!("wgpu initialized on backend: {backend:?}");
         return Ok((surface, device, queue, surface_config, surface_format));
