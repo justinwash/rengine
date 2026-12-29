@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::f32::consts::TAU;
 
 use glam::{Vec2, Vec3};
@@ -21,10 +22,16 @@ pub enum BlockShape {
     Gable,
     Flare,
     Ring,
+    /// A shaft of light, coming in at its top. Light, not something to hit.
+    Beam,
+    /// Smoke rising from its bottom to its top.
+    Smoke,
+    /// A ball of clumped leaves.
+    Leaves,
 }
 
 impl BlockShape {
-    pub const ALL: [BlockShape; 8] = [
+    pub const ALL: [BlockShape; 11] = [
         Self::Box,
         Self::Cylinder,
         Self::Ball,
@@ -33,6 +40,9 @@ impl BlockShape {
         Self::Gable,
         Self::Flare,
         Self::Ring,
+        Self::Beam,
+        Self::Smoke,
+        Self::Leaves,
     ];
 
     pub fn name(self) -> &'static str {
@@ -45,6 +55,9 @@ impl BlockShape {
             Self::Gable => "gable",
             Self::Flare => "flare",
             Self::Ring => "ring",
+            Self::Beam => "beam",
+            Self::Smoke => "smoke",
+            Self::Leaves => "leaves",
         }
     }
 
@@ -54,10 +67,15 @@ impl BlockShape {
             .find(|shape| shape.name().eq_ignore_ascii_case(name.trim()))
     }
 
+    /// Light or smoke, with nothing to touch or cast a shadow.
+    pub fn is_air(self) -> bool {
+        matches!(self, Self::Beam | Self::Smoke)
+    }
+
     pub fn mesh(self) -> Mesh {
         let flat = |x: f32, y: f32| Vec2::new(x, y);
         match self {
-            Self::Box => prism(&[
+            Self::Box | Self::Beam | Self::Smoke => prism(&[
                 flat(-0.5, -0.5),
                 flat(0.5, -0.5),
                 flat(0.5, 0.5),
@@ -70,6 +88,7 @@ impl BlockShape {
             Self::Flare => round(&[(0.5, -0.5), (0.3, 0.5)]),
             Self::Ring => ring(),
             Self::Ball => ball(),
+            Self::Leaves => leaves(),
         }
     }
 }
@@ -214,6 +233,53 @@ fn ball() -> Mesh {
     mesh
 }
 
+const CLUMPS: usize = 22;
+
+/// A ball with smaller balls pushing out of it.
+fn leaves() -> Mesh {
+    let clumps: Vec<Vec3> = (0..CLUMPS)
+        .map(|i| {
+            let up = 1.0 - 2.0 * (i as f32 + 0.5) / CLUMPS as f32;
+            let turn = i as f32 * 2.399_963;
+            let out = (1.0 - up * up).sqrt();
+            Vec3::new(out * turn.cos(), up, out * turn.sin()) * (0.31 + 0.05 * (i as f32 * 2.7).sin())
+        })
+        .collect();
+    let mut mesh = ball();
+    for vertex in &mut mesh.0 {
+        let ahead = Vec3::from(vertex.normal);
+        let reach = |clump: &Vec3| {
+            let along = ahead.dot(*clump);
+            let left = 0.2f32.powi(2) - (clump.length_squared() - along * along);
+            if left > 0.0 { along + left.sqrt() } else { 0.0 }
+        };
+        let far = clumps.iter().map(reach).fold(0.0, f32::max);
+        vertex.position = (ahead * far).to_array();
+    }
+    let places = || mesh.0.iter().map(|vertex| Vec3::from(vertex.position));
+    let low = places().fold(Vec3::MAX, Vec3::min);
+    let high = places().fold(Vec3::MIN, Vec3::max);
+    let size = high - low;
+    for vertex in &mut mesh.0 {
+        vertex.position = ((Vec3::from(vertex.position) - low) / size - 0.5).to_array();
+    }
+    // Each corner faces the way its triangles do on average. The grid repeats
+    // some corners, so they are matched by where they are.
+    let place = |at: [f32; 3]| at.map(|x| (x * 1e4).round() as i32);
+    let mut facing: HashMap<[i32; 3], Vec3> = HashMap::new();
+    for t in mesh.1.chunks_exact(3) {
+        let [a, b, c] = [0, 1, 2].map(|i| mesh.0[t[i] as usize].position);
+        let normal = (Vec3::from(b) - Vec3::from(a)).cross(Vec3::from(c) - Vec3::from(a));
+        for corner in [a, b, c] {
+            *facing.entry(place(corner)).or_default() += normal;
+        }
+    }
+    for vertex in &mut mesh.0 {
+        vertex.normal = facing[&place(vertex.position)].normalize().to_array();
+    }
+    mesh
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,7 +307,12 @@ mod tests {
                 assert!(hollow || facing.dot((a + b + c) / 3.0 - middle) > 0.0, "{shape:?}");
                 let normal = Vec3::from(vertices[t[0] as usize].normal);
                 // A ring filling a cube is squeezed far more than one in use.
-                let close = if hollow { 0.5 } else { 0.7 };
+                // Leaves are smoothed over the creases between their clumps.
+                let close = match shape {
+                    BlockShape::Ring => 0.5,
+                    BlockShape::Leaves => 0.3,
+                    _ => 0.7,
+                };
                 assert!(facing.normalize().dot(normal) > close, "{shape:?} normals");
             }
         }

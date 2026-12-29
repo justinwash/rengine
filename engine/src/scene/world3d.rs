@@ -9,7 +9,7 @@ use super::shapes3d::{BlockMeshes, BlockShape};
 use super::{EditorSceneDocument, EditorSceneNode, EditorSceneNodeKind};
 use crate::assets::{AssetError, Color};
 use crate::renderer3d::{
-    face_flat, Camera3D, DrawCmd3D, Frame3D, Lamp3D, Look3D, Material3D, Sky3D, SunShadows, Surface3D,
+    face_flat, Camera3D, DrawCmd3D, Frame3D, Lamp3D, Look3D, Material3D, Sky3D, Sprite3D, SpriteFacing, SpriteShape, SunShadows, Surface3D,
     Vertex3D,
 };
 
@@ -348,9 +348,44 @@ impl SceneWorld3D {
         })
     }
 
+    /// Every block with a surface.
+    pub fn blocks(&self) -> impl Iterator<Item = &SceneNode3D> {
+        self.of_kind(EditorSceneNodeKind::Block3d)
+            .filter(|block| !block.shape().is_air())
+    }
+
+    /// The beams of light and the smoke, at this many seconds.
+    pub fn air(&self, time: f32) -> Vec<Sprite3D> {
+        let mut sprites = Vec::new();
+        for block in self.of_kind(EditorSceneNodeKind::Block3d) {
+            let (color, seed) = (block.block_color(), (block.id % 97) as f32 / 97.0);
+            let along = block.rotation * Vec3::Y * block.size.y;
+            match block.shape() {
+                // `glow` is how bright it is.
+                BlockShape::Beam => sprites.push(
+                    Sprite3D::new(SpriteShape::Shaft, block.position, block.size.x * 0.5, color)
+                        .facing(SpriteFacing::Along(along))
+                        .brightness(block.number("glow", 0.3))
+                        .seed(seed),
+                ),
+                BlockShape::Smoke => sprites.extend((0..SMOKE_PUFFS).map(|i| {
+                    let life = (i as f32 / SMOKE_PUFFS as f32 + seed + time * SMOKE_SPEED / block.size.y.max(0.1)).fract();
+                    let puff = block.position + along * (life - 0.5);
+                    let radius = block.size.x * (0.22 + 0.4 * life);
+                    Sprite3D::new(SpriteShape::Smoke, puff, radius, color)
+                        .cover((life * 6.0).min(1.0) * block.number("glow", 0.8))
+                        .life(life)
+                        .seed(seed + i as f32 * 0.37)
+                })),
+                _ => {}
+            }
+        }
+        sprites
+    }
+
     pub fn mesh(&self) -> (Vec<Vertex3D>, Vec<u32>) {
         let mut all = (Vec::new(), Vec::new());
-        for block in self.of_kind(EditorSceneNodeKind::Block3d) {
+        for block in self.blocks() {
             let (vertices, indices) = block.block_mesh();
             let base = all.0.len() as u32;
             all.0.extend(vertices);
@@ -361,7 +396,9 @@ impl SceneWorld3D {
 
     pub fn draw(&self, frame: &mut Frame3D, meshes: &BlockMeshes) {
         self.light(frame);
-        for block in self.of_kind(EditorSceneNodeKind::Block3d) {
+        let time = frame.time;
+        frame.sprites.extend(self.air(time));
+        for block in self.blocks() {
             frame.draw_mesh_transformed(
                 DrawCmd3D::new(meshes.get(block.shape()), block.position)
                     .with_rotation(block.rotation)
@@ -374,6 +411,9 @@ impl SceneWorld3D {
     }
 }
 
+const SMOKE_PUFFS: usize = 7;
+/// Meters a second.
+const SMOKE_SPEED: f32 = 0.7;
 const WIDEST_BEVEL: f32 = 0.035;
 const BLOCK_COLOR: Color = Color::rgb(0.38, 0.36, 0.32);
 
