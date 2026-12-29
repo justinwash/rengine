@@ -28,27 +28,10 @@ impl LevelBuilder {
     pub fn floor_rect(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, color: Color) {
         let base = self.verts.len() as u32;
         let n = [0.0, 1.0, 0.0];
-        let c = color.to_array();
-        self.verts.push(Vertex3D {
-            position: [x0, y, z0],
-            normal: n,
-            color: c,
-        });
-        self.verts.push(Vertex3D {
-            position: [x1, y, z0],
-            normal: n,
-            color: c,
-        });
-        self.verts.push(Vertex3D {
-            position: [x1, y, z1],
-            normal: n,
-            color: c,
-        });
-        self.verts.push(Vertex3D {
-            position: [x0, y, z1],
-            normal: n,
-            color: c,
-        });
+        self.verts.push(Vertex3D::new([x0, y, z0], n, color));
+        self.verts.push(Vertex3D::new([x1, y, z0], n, color));
+        self.verts.push(Vertex3D::new([x1, y, z1], n, color));
+        self.verts.push(Vertex3D::new([x0, y, z1], n, color));
         self.idxs
             .extend_from_slice(&[base + 2, base + 1, base, base, base + 3, base + 2]);
     }
@@ -56,27 +39,10 @@ impl LevelBuilder {
     pub fn ceiling_rect(&mut self, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, color: Color) {
         let base = self.verts.len() as u32;
         let n = [0.0, -1.0, 0.0];
-        let c = color.to_array();
-        self.verts.push(Vertex3D {
-            position: [x0, y, z1],
-            normal: n,
-            color: c,
-        });
-        self.verts.push(Vertex3D {
-            position: [x1, y, z1],
-            normal: n,
-            color: c,
-        });
-        self.verts.push(Vertex3D {
-            position: [x1, y, z0],
-            normal: n,
-            color: c,
-        });
-        self.verts.push(Vertex3D {
-            position: [x0, y, z0],
-            normal: n,
-            color: c,
-        });
+        self.verts.push(Vertex3D::new([x0, y, z1], n, color));
+        self.verts.push(Vertex3D::new([x1, y, z1], n, color));
+        self.verts.push(Vertex3D::new([x1, y, z0], n, color));
+        self.verts.push(Vertex3D::new([x0, y, z0], n, color));
         self.idxs
             .extend_from_slice(&[base + 2, base + 1, base, base, base + 3, base + 2]);
     }

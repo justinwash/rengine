@@ -1,9 +1,12 @@
 pub mod camera;
 pub mod mesh;
 mod post;
+mod surface;
 mod world;
 
 pub use camera::Camera3D;
+pub(crate) use surface::flat as face_flat;
+pub use surface::{Material3D, Surface3D};
 pub use mesh::{cube_mesh, floor_quad, wall_quad, MeshId, Vertex3D};
 
 use crate::app::ScaleMode;
@@ -30,6 +33,7 @@ pub struct DrawCmd3D {
     pub tint: Color,
     pub glow: f32,
     pub rim: f32,
+    pub surface: Surface3D,
 }
 
 impl DrawCmd3D {
@@ -42,6 +46,7 @@ impl DrawCmd3D {
             tint: Color::WHITE,
             glow: 0.0,
             rim: 0.0,
+            surface: Surface3D::default(),
         }
     }
 
@@ -67,6 +72,12 @@ impl DrawCmd3D {
 
     pub fn with_rim(mut self, rim: f32) -> Self {
         self.rim = rim;
+        self
+    }
+
+    /// Only for meshes whose vertices don't name a surface of their own.
+    pub fn with_surface(mut self, surface: Surface3D) -> Self {
+        self.surface = surface;
         self
     }
 
@@ -151,6 +162,15 @@ impl Default for Look3D {
     }
 }
 
+/// What is behind everything. Without a horizon it is one flat color.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Sky3D {
+    pub horizon: Option<Color>,
+    /// The distance in meters at which things have mostly faded into the
+    /// horizon, or 0 for clear air.
+    pub haze: f32,
+}
+
 pub(crate) struct RawPart {
     pub indices: std::ops::Range<u32>,
     pub glow: f32,
@@ -171,6 +191,9 @@ pub struct Frame3D {
     pub lamps: Vec<Lamp3D>,
     pub foot_shadows: Vec<FootShadow>,
     pub look: Look3D,
+    pub sky: Sky3D,
+    /// Seconds, for water and anything else that moves by itself.
+    pub time: f32,
     pub(crate) draws: Vec<DrawCmd3D>,
     pub(crate) new_meshes: Vec<(MeshId, Vec<V3>, Vec<u32>)>,
 
@@ -199,6 +222,8 @@ impl Frame3D {
             lamps: Vec::new(),
             foot_shadows: Vec::new(),
             look: Look3D::default(),
+            sky: Sky3D::default(),
+            time: 0.0,
             draws: Vec::with_capacity(256),
             new_meshes: Vec::new(),
             raw_verts: Vec::new(),

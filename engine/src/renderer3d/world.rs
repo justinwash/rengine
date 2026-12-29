@@ -1,6 +1,6 @@
 use super::mesh::{MeshId, Vertex3D as V3};
 use super::post::{PostPipelines, PostTextures, HDR};
-use super::{DrawCmd3D, Frame3D, Lamp3D, RawPart, SunShadows, MAX_FOOT_SHADOWS, MAX_LAMPS};
+use super::{DrawCmd3D, Frame3D, Lamp3D, RawPart, SunShadows, Surface3D, MAX_FOOT_SHADOWS, MAX_LAMPS};
 use crate::assets::Color;
 use glam::{Mat4, Quat, Vec3};
 
@@ -18,20 +18,22 @@ struct Instance {
     rotation: [f32; 4],
     tint: [f32; 4],
     glow: [f32; 2],
+    surface: [f32; 4],
 }
 
 impl Instance {
-    fn new(model: Mat4, rotation: Quat, tint: Color, glow: [f32; 2]) -> Self {
+    fn new(model: Mat4, rotation: Quat, tint: Color, glow: [f32; 2], surface: Surface3D) -> Self {
         Self {
             model: model.to_cols_array_2d(),
             rotation: rotation.to_array(),
             tint: tint.to_array(),
             glow,
+            surface: surface.to_array(),
         }
     }
 
     fn desc() -> wgpu::VertexBufferLayout<'static> {
-        const ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+        const ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
             3 => Float32x4,
             4 => Float32x4,
             5 => Float32x4,
@@ -39,6 +41,7 @@ impl Instance {
             7 => Float32x4,
             8 => Float32x4,
             9 => Float32x2,
+            12 => Float32x4,
         ];
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
@@ -92,12 +95,15 @@ fn shadow_projection(shadows: &SunShadows, light_dir: Vec3) -> Mat4 {
 struct Uniforms {
     view_proj: [[f32; 4]; 4],
     shadow_proj: [[f32; 4]; 4],
+    world_from_clip: [[f32; 4]; 4],
     light_dir: [f32; 4],
     light_color: [f32; 4],
     ambient: [f32; 4],
     ground: [f32; 4],
     settings: [f32; 4],
     eye: [f32; 4],
+    sky: [f32; 4],
+    horizon: [f32; 4],
     lamps: [LampUniform; MAX_LAMPS],
     foot_shadows: [[f32; 4]; MAX_FOOT_SHADOWS],
 }
@@ -105,6 +111,8 @@ struct Uniforms {
 impl Uniforms {
     fn new(frame: &Frame3D, view_proj: Mat4) -> Self {
         let (light, ambient) = (frame.light_color, frame.ambient_color);
+        let sky = frame.clear_color;
+        let horizon = frame.sky.horizon.unwrap_or(sky);
         let ground = frame.ground_color.unwrap_or(ambient);
         let mut lamps = [LampUniform::new(&Lamp3D {
             position: Vec3::ZERO,
@@ -131,6 +139,7 @@ impl Uniforms {
         Self {
             view_proj: view_proj.to_cols_array_2d(),
             shadow_proj: shadow_proj.to_cols_array_2d(),
+            world_from_clip: view_proj.inverse().to_cols_array_2d(),
             light_dir: [frame.light_dir.x, frame.light_dir.y, frame.light_dir.z, 0.0],
             light_color: [light.r, light.g, light.b, frame.light_intensity],
             ambient: [ambient.r, ambient.g, ambient.b, frame.ambient_intensity],
@@ -141,7 +150,9 @@ impl Uniforms {
                 frame.lamps.len().min(MAX_LAMPS) as f32,
                 frame.foot_shadows.len().min(MAX_FOOT_SHADOWS) as f32,
             ],
-            eye: frame.camera.position.extend(0.0).to_array(),
+            eye: frame.camera.position.extend(frame.time).to_array(),
+            sky: [sky.r, sky.g, sky.b, frame.sky.haze.max(0.0)],
+            horizon: [horizon.r, horizon.g, horizon.b, 0.0],
             lamps,
             foot_shadows,
         }
@@ -358,6 +369,7 @@ pub(super) fn texture(
 
 pub(crate) struct WorldRenderer {
     pipeline: wgpu::RenderPipeline,
+    sky_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     camera_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
@@ -464,6 +476,37 @@ impl WorldRenderer {
             cache: None,
         });
 
+        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky3d_pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_sky"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_sky"),
+                targets: &[Some(HDR.into())],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        });
+
         let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("shadow3d_pipeline"),
             layout: Some(&shadow_pipeline_layout),
@@ -496,6 +539,7 @@ impl WorldRenderer {
 
         Self {
             pipeline,
+            sky_pipeline,
             shadow_pipeline,
             camera_layout,
             shadow_layout,
@@ -598,7 +642,15 @@ impl WorldRenderer {
         let mut instances: Vec<Instance> = frame
             .raw_parts
             .iter()
-            .map(|part| Instance::new(Mat4::IDENTITY, Quat::IDENTITY, Color::WHITE, [part.glow, part.rim]))
+            .map(|part| {
+                Instance::new(
+                    Mat4::IDENTITY,
+                    Quat::IDENTITY,
+                    Color::WHITE,
+                    [part.glow, part.rim],
+                    Surface3D::default(),
+                )
+            })
             .collect();
         let world = self.batch(&frame.draws, Mat4::IDENTITY, &mut instances);
         let world_from_view = frame.camera.view_matrix().inverse();
@@ -639,6 +691,11 @@ impl WorldRenderer {
                 wgpu::LoadOp::Clear(frame.clear_color.to_wgpu()),
                 viewmodel.is_empty(),
             );
+            if frame.sky.horizon.is_some() {
+                pass.set_pipeline(&self.sky_pipeline);
+                pass.draw(0..3, 0..1);
+                pass.set_pipeline(&self.pipeline);
+            }
             draw_raw(&mut pass, view, &frame.raw_parts);
             self.draw_batches(&mut pass, world.iter());
         }
@@ -751,6 +808,7 @@ impl WorldRenderer {
                 parent_rotation * cmd.rotation,
                 cmd.tint,
                 [cmd.glow, cmd.rim],
+                cmd.surface,
             ));
             match batches.last_mut() {
                 Some(last) if last.mesh == cmd.mesh.0 && last.glow == cmd.glow => {

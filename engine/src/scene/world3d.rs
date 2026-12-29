@@ -8,7 +8,10 @@ use super::data2d::parse_srgb_color;
 use super::shapes3d::{BlockMeshes, BlockShape};
 use super::{EditorSceneDocument, EditorSceneNode, EditorSceneNodeKind};
 use crate::assets::{AssetError, Color};
-use crate::renderer3d::{Camera3D, DrawCmd3D, Frame3D, Lamp3D, Look3D, SunShadows, Vertex3D};
+use crate::renderer3d::{
+    face_flat, Camera3D, DrawCmd3D, Frame3D, Lamp3D, Look3D, Material3D, Sky3D, SunShadows, Surface3D,
+    Vertex3D,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct EditorTransform3D {
@@ -110,18 +113,54 @@ impl SceneNode3D {
         self.color("color", BLOCK_COLOR)
     }
 
+    /// What the block is made of, with the numbers its material comes with
+    /// where the scene doesn't set them.
+    pub fn surface(&self) -> Surface3D {
+        let material = self
+            .property("surface")
+            .and_then(Material3D::named)
+            .unwrap_or_default();
+        let bevel = match self.shape() {
+            BlockShape::Box => self.number("bevel", self.size.abs().min_element() * 0.12),
+            _ => 0.0,
+        };
+        let grain = match self.property("grain") {
+            Some("x" | "X") => 0,
+            Some("y" | "Y") => 1,
+            Some("z" | "Z") => 2,
+            _ => material.grain(self.size),
+        };
+        Surface3D {
+            material,
+            shine: self.number("shine", material.shine()),
+            bevel: bevel.clamp(0.0, WIDEST_BEVEL),
+            grain,
+        }
+    }
+
+    /// Fills in where a vertex is on its face, for a block turned like this one.
+    /// Both are measured from the block's middle, before it is turned.
+    pub fn surface_vertex(&self, vertex: &mut Vertex3D, position: Vec3, normal: Vec3) {
+        let surface = self.surface();
+        let seed = (self.id % 97) as f32;
+        vertex.surface = [surface.material as u32 as f32, surface.shine, surface.bevel, seed];
+        vertex.flat = face_flat(position, normal, self.size, surface.grain);
+    }
+
     pub fn block_mesh(&self) -> (Vec<Vertex3D>, Vec<u32>) {
         let (mut vertices, indices) = self.shape().mesh();
         let color = self.block_color();
         let steep = self.size.recip();
         for vertex in &mut vertices {
-            let position = self.rotation * (Vec3::from(vertex.position) * self.size);
-            let normal = self.rotation * (Vec3::from(vertex.normal) * steep);
+            let local = Vec3::from(vertex.position) * self.size;
+            let facing = Vec3::from(vertex.normal) * steep;
+            let (position, normal) = (self.rotation * local, self.rotation * facing);
             *vertex = Vertex3D::new(
                 (self.position + position).to_array(),
                 normal.normalize_or(Vec3::Y).to_array(),
                 color,
             );
+            self.surface_vertex(vertex, local, facing.normalize_or(Vec3::Y));
         }
         (vertices, indices)
     }
@@ -274,6 +313,12 @@ impl SceneWorld3D {
                 soft_highlights: sun.flag("soft_highlights", plain.soft_highlights),
                 saturation: sun.number("saturation", plain.saturation),
             };
+            frame.sky = Sky3D {
+                horizon: sun
+                    .property("horizon")
+                    .map(|_| sun.color("horizon", Color::WHITE)),
+                haze: sun.number("haze", 0.0),
+            };
             let radius = sun.number("shadows", 0.0);
             frame.shadows = (radius > 0.0).then_some(SunShadows {
                 center: sun.position,
@@ -317,12 +362,14 @@ impl SceneWorld3D {
                     .with_rotation(block.rotation)
                     .with_scale(block.size)
                     .with_tint(block.block_color())
-                    .with_glow(block.glow()),
+                    .with_glow(block.glow())
+                    .with_surface(block.surface()),
             );
         }
     }
 }
 
+const WIDEST_BEVEL: f32 = 0.035;
 const BLOCK_COLOR: Color = Color::rgb(0.38, 0.36, 0.32);
 
 #[cfg(test)]
