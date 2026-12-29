@@ -319,8 +319,8 @@ impl Model3D {
 
     pub fn mesh(&self, pose: &Pose3D, root: Mat4) -> (Vec<Vertex3D>, Vec<u32>) {
         let places = self.places(pose);
-        let mut vertices = Vec::new();
-        let mut indices = Vec::new();
+        let mut vertices = Vec::with_capacity(self.parts.iter().map(|part| part.vertices.len()).sum());
+        let mut indices = Vec::with_capacity(self.parts.iter().map(|part| part.indices.len()).sum());
         for part in &self.parts {
             let base = vertices.len() as u32;
             let skin = part.skin.filter(|_| !part.influences.is_empty());
@@ -334,6 +334,10 @@ impl Model3D {
                     let mut position = Vec3::ZERO;
                     let mut normal = Vec3::ZERO;
                     for (&joint, &weight) in joints.iter().zip(weights) {
+                        // Most of a body follows one or two of its four joints.
+                        if weight == 0.0 {
+                            continue;
+                        }
                         let Some((place, turn)) = bones.get(joint as usize) else {
                             continue;
                         };

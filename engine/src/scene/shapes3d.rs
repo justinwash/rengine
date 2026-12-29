@@ -28,10 +28,14 @@ pub enum BlockShape {
     Smoke,
     /// A ball of clumped leaves.
     Leaves,
+    /// A box carved round at its edges and corners.
+    Soft,
+    /// A hollow pipe, open at both ends.
+    Pipe,
 }
 
 impl BlockShape {
-    pub const ALL: [BlockShape; 11] = [
+    pub const ALL: [BlockShape; 13] = [
         Self::Box,
         Self::Cylinder,
         Self::Ball,
@@ -43,6 +47,8 @@ impl BlockShape {
         Self::Beam,
         Self::Smoke,
         Self::Leaves,
+        Self::Soft,
+        Self::Pipe,
     ];
 
     pub fn name(self) -> &'static str {
@@ -58,6 +64,8 @@ impl BlockShape {
             Self::Beam => "beam",
             Self::Smoke => "smoke",
             Self::Leaves => "leaves",
+            Self::Soft => "soft",
+            Self::Pipe => "pipe",
         }
     }
 
@@ -89,6 +97,8 @@ impl BlockShape {
             Self::Ring => ring(),
             Self::Ball => ball(),
             Self::Leaves => leaves(),
+            Self::Soft => soft(),
+            Self::Pipe => pipe(),
         }
     }
 }
@@ -233,6 +243,65 @@ fn ball() -> Mesh {
     mesh
 }
 
+/// Rounded over the outer quarter of each side.
+fn soft() -> Mesh {
+    const ROUND: f32 = 0.25;
+    const STEPS: usize = 4;
+    let mut stops: Vec<f32> = (0..=STEPS)
+        .map(|i| {
+            let slant = (i as f32 / STEPS as f32 * TAU / 8.0).tan();
+            0.5 - ROUND + ROUND * slant
+        })
+        .collect();
+    stops = stops.iter().rev().map(|at| -at).chain(stops.iter().copied()).collect();
+    let mut mesh = Mesh::default();
+    for axis in 0..3 {
+        for side in [-0.5, 0.5] {
+            let first = mesh.0.len() as u32;
+            for b in &stops {
+                for a in &stops {
+                    let mut cube = Vec3::ZERO;
+                    cube[axis] = side;
+                    cube[(axis + 1) % 3] = *a;
+                    cube[(axis + 2) % 3] = *b;
+                    let middle = cube.clamp(Vec3::splat(ROUND - 0.5), Vec3::splat(0.5 - ROUND));
+                    let normal = (cube - middle).normalize();
+                    point(&mut mesh, middle + normal * ROUND, normal);
+                }
+            }
+            let row = stops.len() as u32;
+            for b in 0..row - 1 {
+                for a in 0..row - 1 {
+                    let i = first + b * row + a;
+                    let [i, n, m, o] = [i, i + 1, i + row, i + row + 1];
+                    if side > 0.0 {
+                        mesh.1.extend([i, n, o, i, o, m]);
+                    } else {
+                        mesh.1.extend([i, o, n, i, m, o]);
+                    }
+                }
+            }
+        }
+    }
+    mesh
+}
+
+/// Its wall is a tenth as thick as it is wide.
+fn pipe() -> Mesh {
+    let walls = [((0.5, -0.5), (0.5, 0.5)), ((0.5, 0.5), (0.4, 0.5)), ((0.4, 0.5), (0.4, -0.5)), ((0.4, -0.5), (0.5, -0.5))];
+    let mut mesh = Mesh::default();
+    for ((from, low), (to, high)) in walls {
+        for side in 0..SIDES {
+            let normal = |side: usize| (around(side) * (high - low) + Vec3::Y * (from - to)).normalize();
+            let at = |radius: f32, height: f32, side: usize| around(side) * radius + Vec3::Y * height;
+            let ids = [(from, low, side), (from, low, side + 1), (to, high, side + 1), (to, high, side)]
+                .map(|(radius, height, side)| point(&mut mesh, at(radius, height, side), normal(side)));
+            mesh.1.extend([ids[0], ids[1], ids[2], ids[0], ids[2], ids[3]]);
+        }
+    }
+    mesh
+}
+
 const CLUMPS: usize = 22;
 
 /// A ball with smaller balls pushing out of it.
@@ -303,7 +372,7 @@ mod tests {
                 let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
                 let facing = (b - a).cross(c - a);
                 assert!(facing.length() > 1e-6, "{shape:?} has a flat triangle");
-                let hollow = shape == BlockShape::Ring;
+                let hollow = matches!(shape, BlockShape::Ring | BlockShape::Pipe);
                 assert!(hollow || facing.dot((a + b + c) / 3.0 - middle) > 0.0, "{shape:?}");
                 let normal = Vec3::from(vertices[t[0] as usize].normal);
                 // A ring filling a cube is squeezed far more than one in use.

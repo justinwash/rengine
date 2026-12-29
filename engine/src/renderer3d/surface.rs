@@ -21,10 +21,16 @@ pub enum Material3D {
     Water,
     Earth,
     Thatch,
+    /// Metal with rows of waves cut into it.
+    Engraved,
+    /// Metal with the dents of the hammer left in.
+    Hammered,
+    /// Cord wound crosswise, like the grip of a sword.
+    Wrap,
 }
 
 impl Material3D {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 19] = [
         Self::Plain,
         Self::Wood,
         Self::Planks,
@@ -41,6 +47,9 @@ impl Material3D {
         Self::Water,
         Self::Earth,
         Self::Thatch,
+        Self::Engraved,
+        Self::Hammered,
+        Self::Wrap,
     ];
 
     pub fn name(self) -> &'static str {
@@ -61,6 +70,9 @@ impl Material3D {
             Self::Water => "water",
             Self::Earth => "earth",
             Self::Thatch => "thatch",
+            Self::Engraved => "engraved",
+            Self::Hammered => "hammered",
+            Self::Wrap => "wrap",
         }
     }
 
@@ -74,14 +86,14 @@ impl Material3D {
     pub fn shine(self) -> f32 {
         match self {
             Self::Water => 0.95,
-            Self::Metal => 0.7,
+            Self::Metal | Self::Engraved | Self::Hammered => 0.7,
             Self::Tiles => 0.65,
             Self::Planks => 0.45,
             Self::Roof => 0.4,
             Self::Wood => 0.3,
             Self::Masonry | Self::Stone => 0.2,
             Self::Plain => 0.15,
-            Self::Tatami | Self::Paper | Self::Plaster => 0.1,
+            Self::Tatami | Self::Paper | Self::Plaster | Self::Wrap => 0.1,
             Self::Cloth | Self::Grass | Self::Earth | Self::Thatch => 0.0,
         }
     }

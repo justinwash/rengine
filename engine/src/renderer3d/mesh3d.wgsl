@@ -215,6 +215,13 @@ const ROOF: u32 = 12u;
 const WATER: u32 = 13u;
 const EARTH: u32 = 14u;
 const THATCH: u32 = 15u;
+const ENGRAVED: u32 = 16u;
+const HAMMERED: u32 = 17u;
+const WRAP: u32 = 18u;
+
+fn is_metal(material: u32) -> bool {
+    return material == METAL || material == ENGRAVED || material == HAMMERED;
+}
 
 fn wood(at: vec2<f32>, pixel: f32) -> Relief {
     let bend = noise(at * vec2<f32>(0.9, 4.0)) * 0.12;
@@ -389,6 +396,56 @@ fn relief(material: u32, at: vec2<f32>, pixel: f32) -> Relief {
                 1.0 + straw * 0.4 * small + tuft * 0.16 * big - (1.0 - smoothstep(0.0, 0.2, lap)) * 0.35 * big,
             );
         }
+        case ENGRAVED: {
+            // Rows of half circles, each row in front of the one above it.
+            let size = 0.17;
+            let p = at / size;
+            var ring = 0.0;
+            for (var i = 0; i < 3; i++) {
+                let row = floor(p.y * 2.0) - f32(i);
+                let across = fract(p.x + row * 0.5) - 0.5;
+                let away = length(vec2<f32>(across, p.y - row * 0.5)) * 2.0;
+                if away < 1.0 {
+                    ring = away;
+                    if i > 0 {
+                        break;
+                    }
+                }
+            }
+            let from_line = min(min(abs(ring - 0.94), abs(ring - 0.62)), abs(ring - 0.3)) * size * 0.5;
+            let half_width = max(0.0055, pixel);
+            let line = (1.0 - smoothstep(half_width * 0.5, half_width * 1.3, from_line)) * min(0.0055 / half_width * 1.4, 1.0) * seen(0.05, pixel);
+            let worn = noise(at * 7.0) - 0.5;
+            return Relief(worn * 0.0008 - line * 0.005, 1.0 + worn * 0.14 - line * 0.6);
+        }
+        case HAMMERED: {
+            let p = at / 0.075;
+            let cell = floor(p);
+            var near = 9.0;
+            for (var i = 0; i < 9; i++) {
+                let beside = cell + vec2<f32>(f32(i % 3 - 1), f32(i / 3 - 1));
+                let dent = beside + 0.2 + 0.6 * vec2<f32>(hash(beside), hash(beside + 17.0));
+                near = min(near, distance(p, dent));
+            }
+            let dish = min(near * near, 1.0);
+            let big = seen(0.07, pixel);
+            return Relief(dish * 0.014 * big, 0.9 + dish * 0.3 * big + (noise(at * 7.0) - 0.5) * 0.1);
+        }
+        case WRAP: {
+            let size = 0.2;
+            let turned = vec2<f32>(at.x + at.y, at.x - at.y) / size;
+            let band = fract(turned) / 0.76;
+            let round = max(1.0 - pow(abs(band * 2.0 - 1.0), vec2<f32>(3.0)), vec2<f32>(0.0));
+            let there = step(band, vec2<f32>(1.0));
+            let turn = floor(turned);
+            let first_on_top = abs(turn.x + turn.y) % 2.0 < 0.5;
+            let height = (0.45 + 0.55 * round) * there * select(vec2<f32>(0.6, 1.0), vec2<f32>(1.0, 0.6), first_on_top);
+            let top = max(height.x, height.y);
+            let along = select(turned.x, turned.y, height.x > height.y);
+            let thread = sin(along * 90.0) * seen(0.02, pixel) * step(0.01, top);
+            let big = seen(0.12, pixel);
+            return Relief((top * 0.016 + thread * 0.0008) * big, mix(0.8, 0.22 + top * 0.86 + thread * 0.06, big));
+        }
         default: {
             return Relief(0.0, 1.0);
         }
@@ -530,7 +587,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var lit = in.color.rgb * made.w * (bright + in.glow.y * edge * edge * edge);
 
     if gloss > 0.0 && glow < 1.0 {
-        let metal = f32(u32(in.surface.x + 0.5) == METAL);
+        let metal = f32(is_metal(u32(in.surface.x + 0.5)));
         let tint = mix(vec3<f32>(1.0), in.color.rgb, metal);
         let slant = pow(edge, 5.0);
         let mirror = mix(0.04 + 0.4 * metal, 1.0, slant * gloss) * gloss;
