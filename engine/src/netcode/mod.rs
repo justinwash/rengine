@@ -4,6 +4,7 @@ const MAX_TICKS_PER_UPDATE: u32 = 5;
 const AHEAD_SLOWDOWN: f32 = 1.1;
 
 pub use ggrs;
+pub use transport::{NetworkConditions, Transport, UdpTransport};
 
 pub trait InputT:
     Copy
@@ -47,8 +48,15 @@ pub struct OnlineConfig {
 
 pub enum SessionMode {
     Local,
-    SyncTest { check_distance: usize },
+    SyncTest {
+        check_distance: usize,
+    },
     Online(OnlineConfig),
+    OnlineOver {
+        transport: Box<dyn Transport>,
+        remote_addr: String,
+        local_player: usize,
+    },
 }
 
 pub struct RollbackConfig {
@@ -58,6 +66,7 @@ pub struct RollbackConfig {
     pub fps: u32,
     pub mode: SessionMode,
     pub max_frames: Option<u32>,
+    pub conditions: Option<NetworkConditions>,
 }
 
 impl Default for RollbackConfig {
@@ -69,8 +78,18 @@ impl Default for RollbackConfig {
             fps: 60,
             mode: SessionMode::Local,
             max_frames: None,
+            conditions: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NetStats {
+    pub synchronized: bool,
+    pub ping_ms: u32,
+    pub frames_ahead: i32,
+    pub resimulated: u32,
+    pub stalled_ticks: u32,
 }
 
 pub trait Rollbackable {
@@ -96,6 +115,9 @@ pub struct RollbackSession<I: InputT> {
     desync_detected: bool,
     max_frames: Option<u32>,
     headless: bool,
+    max_prediction: usize,
+    resimulated: u32,
+    stalled_ticks: u32,
 }
 
 impl<I: InputT> RollbackSession<I> {
@@ -105,7 +127,16 @@ impl<I: InputT> RollbackSession<I> {
         let max_frames = config.max_frames;
         let mut local_player: usize = 0;
 
-        let variant = match config.mode {
+        let mode = match config.mode {
+            SessionMode::Online(online) => SessionMode::OnlineOver {
+                transport: Box::new(UdpTransport::bind(online.local_port)?),
+                remote_addr: online.remote_addr,
+                local_player: online.local_player,
+            },
+            mode => mode,
+        };
+
+        let variant = match mode {
             SessionMode::Local => SessionVariant::Local,
 
             SessionMode::SyncTest { check_distance } => {
@@ -121,9 +152,15 @@ impl<I: InputT> RollbackSession<I> {
                 SessionVariant::SyncTest(builder.start_synctest_session()?)
             }
 
-            SessionMode::Online(online_cfg) => {
-                let socket = transport::UdpNonBlockingSocket::bind(online_cfg.local_port)?;
-                local_player = online_cfg.local_player;
+            SessionMode::Online(_) => unreachable!(),
+
+            SessionMode::OnlineOver {
+                transport,
+                remote_addr,
+                local_player: player,
+            } => {
+                let socket = transport::PacketSocket::new(transport, config.conditions);
+                local_player = player;
                 let remote_player = 1 - local_player;
 
                 let builder = ggrs::SessionBuilder::<GgrsConfig<I>>::new()
@@ -133,10 +170,8 @@ impl<I: InputT> RollbackSession<I> {
                     .with_fps(config.fps as usize)?
                     .with_desync_detection_mode(ggrs::DesyncDetection::On { interval: 1 });
                 let builder = builder.add_player(ggrs::PlayerType::Local, local_player)?;
-                let builder = builder.add_player(
-                    ggrs::PlayerType::Remote(online_cfg.remote_addr),
-                    remote_player,
-                )?;
+                let builder =
+                    builder.add_player(ggrs::PlayerType::Remote(remote_addr), remote_player)?;
                 SessionVariant::P2P(builder.start_p2p_session(socket)?)
             }
         };
@@ -151,6 +186,9 @@ impl<I: InputT> RollbackSession<I> {
             desync_detected: false,
             max_frames,
             headless,
+            max_prediction: config.max_prediction,
+            resimulated: 0,
+            stalled_ticks: 0,
         })
     }
 
@@ -192,6 +230,21 @@ impl<I: InputT> RollbackSession<I> {
         match &self.variant {
             SessionVariant::P2P(sess) => sess.frames_ahead(),
             _ => 0,
+        }
+    }
+
+    pub fn stats(&self) -> NetStats {
+        let SessionVariant::P2P(sess) = &self.variant else {
+            return NetStats::default();
+        };
+        NetStats {
+            synchronized: sess.current_state() == ggrs::SessionState::Running,
+            ping_ms: sess
+                .network_stats(1 - self.local_player)
+                .map_or(0, |stats| stats.ping as u32),
+            frames_ahead: sess.frames_ahead(),
+            resimulated: self.resimulated,
+            stalled_ticks: self.stalled_ticks,
         }
     }
 
@@ -270,22 +323,32 @@ impl<I: InputT> RollbackSession<I> {
                     }
                 }
 
-                if let Err(e) = sess.add_local_input(self.local_player, inputs[self.local_player]) {
-                    log::warn!("add_local_input: {e:?}");
-                }
-                match sess.advance_frame() {
-                    Ok(requests) => {
-                        for req in requests {
-                            handle_request(sim, req);
+                self.resimulated = 0;
+                if sess.current_state() != ggrs::SessionState::Running {
+                    advanced = false;
+                } else if prediction_full(sess, self.max_prediction) {
+                    self.stalled_ticks += 1;
+                    advanced = false;
+                } else {
+                    let before = sess.current_frame();
+                    if let Err(e) =
+                        sess.add_local_input(self.local_player, inputs[self.local_player])
+                    {
+                        log::warn!("add_local_input: {e:?}");
+                    }
+                    match sess.advance_frame() {
+                        Ok(requests) => {
+                            for req in requests {
+                                if matches!(req, ggrs::GgrsRequest::AdvanceFrame { .. }) {
+                                    self.resimulated += 1;
+                                }
+                                handle_request(sim, req);
+                            }
                         }
+                        Err(e) => log::error!("GGRS P2P error: {e:?}"),
                     }
-                    Err(
-                        ggrs::GgrsError::PredictionThreshold | ggrs::GgrsError::NotSynchronized,
-                    ) => advanced = false,
-                    Err(e) => {
-                        log::error!("GGRS P2P error: {e:?}");
-                        advanced = false;
-                    }
+                    self.resimulated = self.resimulated.saturating_sub(1);
+                    advanced = sess.current_frame() > before;
                 }
             }
         }
@@ -307,6 +370,11 @@ impl<I: InputT> RollbackSession<I> {
 
         advanced
     }
+}
+
+fn prediction_full<I: InputT>(sess: &ggrs::P2PSession<GgrsConfig<I>>, window: usize) -> bool {
+    let ahead = sess.current_frame() - sess.confirmed_frame().max(0);
+    window > 0 && ahead >= window as i32
 }
 
 fn consume_ticks(accumulator: &mut f32, dt: f32, step: f32) -> u32 {
@@ -353,6 +421,10 @@ pub fn fletcher64(data: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
 
     fn total_ticks(render_fps: u32, seconds: u32) -> u32 {
         let mut accumulator = 0.0;
@@ -380,5 +452,144 @@ mod tests {
             MAX_TICKS_PER_UPDATE
         );
         assert_eq!(accumulator, 0.0);
+    }
+
+    type Wire = Rc<RefCell<VecDeque<Vec<u8>>>>;
+
+    struct MemoryTransport {
+        incoming: Wire,
+        outgoing: Wire,
+        peer: &'static str,
+    }
+
+    impl Transport for MemoryTransport {
+        fn send(&mut self, data: &[u8], _to: &str) {
+            self.outgoing.borrow_mut().push_back(data.to_vec());
+        }
+
+        fn receive(&mut self) -> Vec<(String, Vec<u8>)> {
+            self.incoming
+                .borrow_mut()
+                .drain(..)
+                .map(|data| (self.peer.to_string(), data))
+                .collect()
+        }
+    }
+
+    #[derive(Default)]
+    struct SumSim {
+        state: u64,
+    }
+
+    impl Rollbackable for SumSim {
+        type Input = u32;
+
+        fn advance(&mut self, inputs: &[u32]) {
+            for &input in inputs {
+                self.state = self.state.wrapping_mul(31).wrapping_add(input as u64);
+            }
+        }
+
+        fn save(&self) -> Vec<u8> {
+            self.state.to_le_bytes().to_vec()
+        }
+
+        fn load(&mut self, data: &[u8]) {
+            self.state = u64::from_le_bytes(data.try_into().unwrap());
+        }
+    }
+
+    fn pair(conditions: NetworkConditions) -> [RollbackSession<u32>; 2] {
+        let wires: [Wire; 2] = Default::default();
+        [0, 1].map(|player| {
+            RollbackSession::new(
+                RollbackConfig {
+                    mode: SessionMode::OnlineOver {
+                        transport: Box::new(MemoryTransport {
+                            incoming: wires[player].clone(),
+                            outgoing: wires[1 - player].clone(),
+                            peer: ["a", "b"][1 - player],
+                        }),
+                        remote_addr: ["a", "b"][1 - player].to_string(),
+                        local_player: player,
+                    },
+                    conditions: Some(NetworkConditions {
+                        seed: conditions.seed + player as u64,
+                        ..conditions
+                    }),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap()
+        })
+    }
+
+    fn time_to_connect(conditions: NetworkConditions) -> Duration {
+        let mut sessions = pair(conditions);
+        let mut sims = [SumSim::default(), SumSim::default()];
+        let start = Instant::now();
+        while !sessions.iter().all(|s| s.stats().synchronized) {
+            for (session, sim) in sessions.iter_mut().zip(&mut sims) {
+                session.tick(&[1, 1], sim);
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "never connected");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        start.elapsed()
+    }
+
+    #[test]
+    fn connects_quickly_when_handshake_packets_are_lost() {
+        let worst = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..16)
+                .map(|run| {
+                    scope.spawn(move || {
+                        time_to_connect(NetworkConditions {
+                            latency_ms: 40.0,
+                            jitter_ms: 10.0,
+                            loss: 0.1,
+                            seed: 100 + run * 10,
+                        })
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).max().unwrap()
+        });
+        println!("slowest connection: {worst:?}");
+        assert!(worst < Duration::from_secs(3), "took {worst:?}");
+    }
+
+    #[test]
+    fn stays_in_sync_on_a_bad_connection() {
+        let mut sessions = pair(NetworkConditions {
+            latency_ms: 40.0,
+            jitter_ms: 10.0,
+            loss: 0.02,
+            seed: 7,
+        });
+        let mut sims = [SumSim::default(), SumSim::default()];
+        let mut accepted = [0u32; 2];
+        let mut rollbacks = 0;
+        let start = Instant::now();
+        let mut next = start;
+        while sessions.iter().any(|s| s.confirmed_frame() < Some(240)) {
+            assert!(start.elapsed() < Duration::from_secs(20), "too slow");
+            for player in 0..2 {
+                let mut inputs = [0; 2];
+                inputs[player] = accepted[player] / 3 + 1;
+                if sessions[player].tick(&inputs, &mut sims[player]) {
+                    accepted[player] += 1;
+                    rollbacks += (sessions[player].stats().resimulated > 0) as u32;
+                }
+            }
+            next += Duration::from_secs_f32(1.0 / 60.0);
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+        assert!(sessions.iter().all(|s| !s.desync_detected()));
+        assert!(rollbacks > 0, "the bad connection never caused a rollback");
+        for session in &sessions {
+            println!("{:?}", session.stats());
+        }
     }
 }

@@ -91,7 +91,7 @@
   - [14. Rollback Netcode (`netcode/`, feature-gated)](#14-rollback-netcode-netcode-feature-gated)
     - [14.1 Architecture Overview (`Rollbackable`)](#141-architecture-overview-rollbackable)
     - [14.2 `RollbackSession`](#142-rollbacksession)
-    - [14.3 `UdpNonBlockingSocket` — UDP Transport](#143-udpnonblockingsocket--udp-transport)
+    - [14.3 Transport](#143-transport)
   - [15. Complete Frame Lifecycle: Boot to Pixel](#15-complete-frame-lifecycle-boot-to-pixel)
   - [16. Kitchen-Sink Game Example](#16-kitchen-sink-game-example)
     - [Features Not Covered by This Sample](#features-not-covered-by-this-sample)
@@ -2111,14 +2111,25 @@ Frames often outnumber ticks, so sample input every rendered frame: accumulate t
 - `LoadGameState` — Calls `sim.load()` with the stored state.
 - `AdvanceFrame` — Calls `sim.advance()` with the GGRS-provided inputs.
 
-### 14.3 [`UdpNonBlockingSocket`](https://github.com/justinwash/rengine/blob/master/engine/src/netcode/transport.rs#L5) — UDP Transport
+### 14.3 Transport
 
-`UdpNonBlockingSocket` implements `ggrs::NonBlockingSocket<String>`:
+`Transport` moves raw bytes and knows nothing about GGRS:
 
-- Binds a non-blocking UDP socket.
-- `send_to()` serializes GGRS messages with bincode and sends via UDP.
-- `receive_all_messages()` drains all pending UDP packets, deserializes them.
-- Address strings are parsed and cached for efficiency.
+```rust
+pub trait Transport {
+    fn send(&mut self, data: &[u8], to: &str);
+    fn receive(&mut self) -> Vec<(String, Vec<u8>)>;
+}
+```
+
+`SessionMode::Online` uses `UdpTransport`. `SessionMode::OnlineOver` takes any other transport.
+
+`PacketSocket` sits between the transport and GGRS and adds two things:
+
+- **Network conditions.** `RollbackConfig::conditions` delays and drops this side's outgoing packets, so a bad connection can be tested on one machine. Latency is one way.
+- **Handshake resend.** GGRS only retries a lost handshake packet after 200 ms without sending anything. Once the other peer is running, replies to it keep resetting that timer, so one lost packet could stall the start for seconds. `PacketSocket` resends an unanswered handshake request every 100 ms.
+
+`session.stats()` returns ping, frames ahead, ticks re-simulated in the last tick, and stalled ticks.
 
 ---
 

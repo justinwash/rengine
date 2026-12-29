@@ -90,7 +90,10 @@ pub use input::{GamepadAssignMode, GamepadState, GamepadSystem};
 #[cfg(feature = "rollback")]
 pub use netcode::OnlineConfig;
 #[cfg(feature = "rollback")]
-pub use netcode::{fletcher64, RollbackConfig, RollbackSession, Rollbackable, SessionMode};
+pub use netcode::{
+    fletcher64, NetStats, NetworkConditions, RollbackConfig, RollbackSession, Rollbackable,
+    SessionMode, Transport, UdpTransport,
+};
 
 pub use app::{run3d, run3d_with_scenes, Engine3D, Game3D};
 pub use renderer3d::{cube_mesh, floor_quad, wall_quad};
