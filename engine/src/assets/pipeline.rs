@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::assets::{AudioClip, Color, SpriteSheet};
+use crate::assets::{AudioClip, Color, Model3D, SpriteSheet};
 use crate::renderer::TextureId;
 use crate::renderer3d::{MeshId, Vertex3D};
 use crate::text::FontId;
@@ -1140,57 +1140,8 @@ fn read_obj_mesh(path: &Path) -> Result<(Vec<Vertex3D>, Vec<u32>), AssetError> {
 }
 
 fn read_gltf_mesh(path: &Path) -> Result<(Vec<Vertex3D>, Vec<u32>), AssetError> {
-    let (document, buffers, _) = gltf::import(path).map_err(|error| AssetError::Mesh {
-        path: path.to_path_buf(),
-        message: error.to_string(),
-    })?;
-
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
-
-    for mesh in document.meshes() {
-        for primitive in mesh.primitives() {
-            let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()].0));
-            let Some(positions) = reader.read_positions() else {
-                continue;
-            };
-            let normals: Option<Vec<[f32; 3]>> = reader.read_normals().map(|iter| iter.collect());
-
-            let base = vertices.len() as u32;
-            for (index, position) in positions.enumerate() {
-                let normal = normals
-                    .as_ref()
-                    .and_then(|data| data.get(index).copied())
-                    .unwrap_or([0.0, 0.0, 0.0]);
-                vertices.push(Vertex3D::new(position, normal, Color::WHITE));
-            }
-
-            if let Some(read_indices) = reader.read_indices() {
-                indices.extend(read_indices.into_u32().map(|index| base + index));
-            } else {
-                let vertex_count = vertices.len() as u32 - base;
-                if vertex_count % 3 != 0 {
-                    return Err(AssetError::Mesh {
-                        path: path.to_path_buf(),
-                        message: format!(
-                            "primitive '{}' omitted indices and is not triangulated",
-                            mesh.name().unwrap_or("unnamed")
-                        ),
-                    });
-                }
-                indices.extend((0..vertex_count).map(|index| base + index));
-            }
-        }
-    }
-
-    if vertices.is_empty() || indices.is_empty() {
-        return Err(AssetError::Mesh {
-            path: path.to_path_buf(),
-            message: "file did not contain any readable mesh primitives".into(),
-        });
-    }
-
-    Ok((vertices, indices))
+    let model = Model3D::load_from_path(path)?;
+    Ok(model.mesh(&model.rest(), glam::Mat4::IDENTITY))
 }
 
 fn compute_flat_normals(vertices: &mut [Vertex3D], indices: &[u32]) {

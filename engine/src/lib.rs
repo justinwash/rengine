@@ -53,7 +53,8 @@ pub use assets::loop_finder;
 pub use assets::pixelart;
 pub use assets::{
     Animation, AnimationState, AnimationStateMachine, AnimationTransition, AssetBundle, AssetError,
-    AssetManifest, AssetPack, AssetSummary, AudioBus, AudioClip, AudioId, LoopId, FontAsset, MeshAsset,
+    AssetManifest, AssetPack, AssetSummary, AudioBus, AudioClip, AudioId, LoopId, FontAsset, Joint3D,
+    MeshAsset, Model3D, Pose3D,
     SpriteSheet, SpriteSheetAssetDef, TextureAsset,
 };
 
@@ -98,10 +99,11 @@ pub use netcode::{
 pub use app::{run3d, run3d_with_scenes, Engine3D, Game3D};
 pub use renderer3d::{cube_mesh, floor_quad, wall_quad};
 pub use renderer3d::{
-    Camera3D, DrawCmd3D, Frame3D, Lamp3D, MeshId, SunShadows, Vertex3D, Viewmodel3D, MAX_LAMPS,
+    Camera3D, DrawCmd3D, FootShadow, Frame3D, Lamp3D, MeshId, SunShadows, Vertex3D, Viewmodel3D,
+    MAX_FOOT_SHADOWS, MAX_LAMPS,
 };
 pub use scene::{EditorTransform3D, Scene3D, SceneNode3D, SceneOp3D, SceneWorld3D};
 
-pub use glam::{DVec2, Quat, Vec2, Vec3};
+pub use glam::{DVec2, Mat4, Quat, Vec2, Vec3};
 
 pub use winit::keyboard::KeyCode;

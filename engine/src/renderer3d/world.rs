@@ -1,5 +1,5 @@
 use super::mesh::{MeshId, Vertex3D as V3};
-use super::{DrawCmd3D, Frame3D, Lamp3D, SunShadows, MAX_LAMPS};
+use super::{DrawCmd3D, Frame3D, Lamp3D, RawPart, SunShadows, MAX_FOOT_SHADOWS, MAX_LAMPS};
 use crate::assets::Color;
 use glam::{Mat4, Quat, Vec3};
 
@@ -20,12 +20,12 @@ struct Instance {
 }
 
 impl Instance {
-    fn new(model: Mat4, rotation: Quat, tint: Color, glow: bool) -> Self {
+    fn new(model: Mat4, rotation: Quat, tint: Color, glow: f32) -> Self {
         Self {
             model: model.to_cols_array_2d(),
             rotation: rotation.to_array(),
             tint: tint.to_array(),
-            glow: glow as u8 as f32,
+            glow,
         }
     }
 
@@ -49,7 +49,7 @@ impl Instance {
 
 struct Batch {
     mesh: usize,
-    glow: bool,
+    glow: f32,
     instances: std::ops::Range<u32>,
 }
 
@@ -97,6 +97,7 @@ struct Uniforms {
     ground: [f32; 4],
     settings: [f32; 4],
     lamps: [LampUniform; MAX_LAMPS],
+    foot_shadows: [[f32; 4]; MAX_FOOT_SHADOWS],
 }
 
 impl Uniforms {
@@ -113,6 +114,10 @@ impl Uniforms {
         for (slot, lamp) in lamps.iter_mut().zip(&frame.lamps) {
             *slot = LampUniform::new(lamp);
         }
+        let mut foot_shadows = [[0.0; 4]; MAX_FOOT_SHADOWS];
+        for (slot, shadow) in foot_shadows.iter_mut().zip(&frame.foot_shadows) {
+            *slot = shadow.position.extend(shadow.radius).to_array();
+        }
         let (shadow_proj, step, lift) = match &frame.shadows {
             Some(shadows) => (
                 shadow_projection(shadows, frame.light_dir),
@@ -128,8 +133,14 @@ impl Uniforms {
             light_color: [light.r, light.g, light.b, frame.light_intensity],
             ambient: [ambient.r, ambient.g, ambient.b, frame.ambient_intensity],
             ground: [ground.r, ground.g, ground.b, 0.0],
-            settings: [step, lift, frame.lamps.len().min(MAX_LAMPS) as f32, 0.0],
+            settings: [
+                step,
+                lift,
+                frame.lamps.len().min(MAX_LAMPS) as f32,
+                frame.foot_shadows.len().min(MAX_FOOT_SHADOWS) as f32,
+            ],
             lamps,
+            foot_shadows,
         }
     }
 }
@@ -578,12 +589,11 @@ impl WorldRenderer {
     ) {
         let aspect = view.size.0 as f32 / view.size.1 as f32;
 
-        let mut instances = vec![Instance::new(
-            Mat4::IDENTITY,
-            Quat::IDENTITY,
-            Color::WHITE,
-            false,
-        )];
+        let mut instances: Vec<Instance> = frame
+            .raw_parts
+            .iter()
+            .map(|part| Instance::new(Mat4::IDENTITY, Quat::IDENTITY, Color::WHITE, part.glow))
+            .collect();
         let world = self.batch(&frame.draws, Mat4::IDENTITY, &mut instances);
         let world_from_view = frame.camera.view_matrix().inverse();
         let viewmodel = self.batch(&frame.viewmodel.draws, world_from_view, &mut instances);
@@ -594,7 +604,6 @@ impl WorldRenderer {
             .write(device, queue, bytemuck::cast_slice(&frame.raw_idxs));
         view.instances
             .write(device, queue, bytemuck::cast_slice(&instances));
-        let raw_indices = frame.raw_idxs.len() as u32;
 
         let uniforms = Uniforms::new(frame, frame.camera.view_projection(aspect));
         view.camera
@@ -611,8 +620,8 @@ impl WorldRenderer {
         }
         if frame.shadows.is_some() {
             let mut pass = self.shadow_pass(encoder, view);
-            draw_raw(&mut pass, view, raw_indices);
-            self.draw_batches(&mut pass, world.iter().filter(|batch| !batch.glow));
+            draw_raw(&mut pass, view, &frame.raw_parts);
+            self.draw_batches(&mut pass, world.iter().filter(|batch| batch.glow < 1.0));
         }
 
         {
@@ -625,7 +634,7 @@ impl WorldRenderer {
                 wgpu::LoadOp::Clear(frame.clear_color.to_wgpu()),
                 viewmodel.is_empty(),
             );
-            draw_raw(&mut pass, view, raw_indices);
+            draw_raw(&mut pass, view, &frame.raw_parts);
             self.draw_batches(&mut pass, world.iter());
         }
 
@@ -765,11 +774,15 @@ impl WorldRenderer {
     }
 }
 
-fn draw_raw(pass: &mut wgpu::RenderPass, view: &WorldView, count: u32) {
-    if count > 0 {
-        pass.set_vertex_buffer(0, view.vertices.buffer.slice(..));
-        pass.set_index_buffer(view.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..count, 0, 0..1);
+fn draw_raw(pass: &mut wgpu::RenderPass, view: &WorldView, parts: &[RawPart]) {
+    if parts.is_empty() {
+        return;
+    }
+    pass.set_vertex_buffer(0, view.vertices.buffer.slice(..));
+    pass.set_index_buffer(view.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
+    for (at, part) in parts.iter().enumerate() {
+        let instance = at as u32;
+        pass.draw_indexed(part.indices.clone(), 0, instance..instance + 1);
     }
 }
 

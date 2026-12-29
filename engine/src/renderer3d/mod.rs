@@ -27,7 +27,7 @@ pub struct DrawCmd3D {
     pub rotation: Quat,
     pub scale: Vec3,
     pub tint: Color,
-    pub glow: bool,
+    pub glow: f32,
 }
 
 impl DrawCmd3D {
@@ -38,7 +38,7 @@ impl DrawCmd3D {
             rotation: Quat::IDENTITY,
             scale: Vec3::ONE,
             tint: Color::WHITE,
-            glow: false,
+            glow: 0.0,
         }
     }
 
@@ -57,7 +57,7 @@ impl DrawCmd3D {
         self
     }
 
-    pub fn with_glow(mut self, glow: bool) -> Self {
+    pub fn with_glow(mut self, glow: f32) -> Self {
         self.glow = glow;
         self
     }
@@ -116,6 +116,19 @@ pub struct Lamp3D {
 
 pub const MAX_LAMPS: usize = 32;
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FootShadow {
+    pub position: Vec3,
+    pub radius: f32,
+}
+
+pub const MAX_FOOT_SHADOWS: usize = 8;
+
+pub(crate) struct RawPart {
+    pub indices: std::ops::Range<u32>,
+    pub glow: f32,
+}
+
 pub struct Frame3D {
     pub camera: Camera3D,
     pub viewmodel: Viewmodel3D,
@@ -128,11 +141,13 @@ pub struct Frame3D {
     pub ground_color: Option<Color>,
     pub shadows: Option<SunShadows>,
     pub lamps: Vec<Lamp3D>,
+    pub foot_shadows: Vec<FootShadow>,
     pub(crate) draws: Vec<DrawCmd3D>,
     pub(crate) new_meshes: Vec<(MeshId, Vec<V3>, Vec<u32>)>,
 
     pub(crate) raw_verts: Vec<V3>,
     pub(crate) raw_idxs: Vec<u32>,
+    pub(crate) raw_parts: Vec<RawPart>,
 
     pub(crate) canvases: Vec<Canvas>,
     screen_size: (u32, u32),
@@ -153,10 +168,12 @@ impl Frame3D {
             ground_color: None,
             shadows: None,
             lamps: Vec::new(),
+            foot_shadows: Vec::new(),
             draws: Vec::with_capacity(256),
             new_meshes: Vec::new(),
             raw_verts: Vec::new(),
             raw_idxs: Vec::new(),
+            raw_parts: Vec::new(),
             canvases: Vec::new(),
             screen_size,
             atlas,
@@ -184,6 +201,15 @@ impl Frame3D {
     }
 
     pub fn draw_raw(&mut self, vertices: &[V3], indices: &[u32]) {
+        self.draw_raw_glowing(vertices, indices, 0.0);
+    }
+
+    pub fn draw_raw_glowing(&mut self, vertices: &[V3], indices: &[u32], glow: f32) {
+        let start = self.raw_idxs.len() as u32;
+        self.raw_parts.push(RawPart {
+            indices: start..start + indices.len() as u32,
+            glow,
+        });
         let base = self.raw_verts.len() as u32;
         self.raw_verts.extend_from_slice(vertices);
         self.raw_idxs.extend(indices.iter().map(|i| i + base));

@@ -267,7 +267,7 @@ impl SceneWorld3D {
                     .with_rotation(block.rotation)
                     .with_scale(block.size)
                     .with_tint(block.color("color", BLOCK_COLOR))
-                    .with_glow(block.flag("glow", false)),
+                    .with_glow(block.flag("glow", false) as u8 as f32),
             );
         }
     }

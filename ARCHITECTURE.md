@@ -683,6 +683,7 @@ pub struct Frame3D {
     pub ground_color: Option<Color>,
     pub shadows: Option<SunShadows>,
     pub lamps: Vec<Lamp3D>,
+    pub foot_shadows: Vec<FootShadow>,
     draws: Vec<DrawCmd3D>,       // World-space meshes
     raw_verts: Vec<Vertex3D>,    // Inline vertex data
     raw_idxs: Vec<u32>,          // Inline index data
@@ -735,6 +736,21 @@ The texture follows the size passed each frame. `DrawCmd3D::with_tint` multiplie
 
 `SceneWorld3D` (`scene/world3d.rs`) loads the `transform3d` nodes of an editor scene, resolves parents into world positions, and can draw the blocks, set the light, give back the scene camera and test rays against boxes. Shown in `samples/features/feature-scene3d`.
 
+#### Models and animation
+
+`Model3D` (`assets/model.rs`) reads a glTF or GLB with its node layout, base and vertex colours, skins and animations. `load_gltf_mesh` uses it too, so an imported file keeps the layout it had in Blender. Textures are not read yet.
+
+```rust
+let model = Model3D::from_glb(bytes)?;
+let mut pose = model.pose("run", seconds);
+pose.blend(&model.pose("strafe", seconds), 0.4);
+model.reach(&mut pose, [upper_arm, forearm, hand], grip, bend);
+let (vertices, indices) = model.mesh(&pose, place);
+frame.draw_raw(&vertices, &indices);
+```
+
+`turn` rotates one joint in the model's own space, for aiming a spine or head. `reach` bends a three-joint limb so its end lands on a point. Skinning runs on the CPU, which suits a handful of characters.
+
 ### 5.3 [`Viewmodel3D`](https://github.com/justinwash/rengine/blob/master/engine/src/renderer3d/mod.rs#L35) Rendering
 
 The `Viewmodel3D` has its own `Camera3D` with tight near/far planes (0.01–16.0) and narrow FOV (50°). This prevents viewmodel geometry from clipping into walls.
@@ -752,8 +768,9 @@ One shader file holds the world pass (`vs_main`, `fs_main`) and the shadow pass 
 - **Sun:** Lambert, times the shadow map. `Frame3D::shadows` gives the area to cover, and the map stays put while the camera moves, so edges don't shimmer. It is one 4096 square 16-bit depth texture, filtered with nine samples. Without it no shadow pass runs.
 - **Ambient:** `ambient_color` from above blending into `ground_color` from below.
 - **Lamps:** up to 32 `Lamp3D` boxes. Each lights only what is inside its box and fades out just past its edge.
+- **Foot shadows:** up to 8 soft round shadows that ground characters where the sun does not reach. They weaken as the character leaves the floor.
 
-A `DrawCmd3D::with_glow(true)` skips all of that, shows its own colour and casts no shadow.
+`DrawCmd3D::with_glow(1.0)` skips all of that, shows its own colour and casts no shadow. Smaller values mix the two, which keeps characters readable in dark corners; `draw_raw_glowing` does the same for inline geometry.
 
 The world and viewmodel are drawn with four samples per pixel and resolved into the target. Viewmodel meshes are placed in the world in front of the main camera, so a weapon gets the light of the room it is carried through.
 - The final color is the vertex color multiplied by (diffuse + ambient).

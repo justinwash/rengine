@@ -13,6 +13,7 @@ struct Uniforms {
     ground:      vec4<f32>,
     settings:    vec4<f32>,
     lamps:       array<Lamp, 32>,
+    foot_shadows: array<vec4<f32>, 8>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -96,13 +97,26 @@ fn lamplight(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return sum;
 }
 
+fn underfoot(world: vec3<f32>, n: vec3<f32>) -> f32 {
+    var light = 1.0;
+    for (var i = 0u; i < u32(u.settings.w); i++) {
+        let shadow = u.foot_shadows[i];
+        let above = shadow.y - world.y;
+        let radius = shadow.w * (1.0 + max(above, 0.0) * 0.5);
+        let near = 1.0 - smoothstep(0.0, radius, distance(shadow.xz, world.xz));
+        let low = select(0.0, 1.0 - smoothstep(0.0, 3.0, above), above > -0.1);
+        light -= 0.65 * near * low * max(n.y, 0.0) * light;
+    }
+    return light;
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let n = normalize(in.world_normal);
     let ndotl = max(dot(n, u.light_dir.xyz), 0.0);
     let diffuse = u.light_color.rgb * u.light_color.a * ndotl * sunlit(in.world, n);
     let ambient = mix(u.ground.rgb, u.ambient.rgb, n.y * 0.5 + 0.5) * u.ambient.a;
-    let light = diffuse + ambient + lamplight(in.world, n);
+    let light = diffuse + (ambient + lamplight(in.world, n)) * underfoot(in.world, n);
     let lit = in.color.rgb * mix(light, vec3<f32>(1.0), in.glow);
     return vec4<f32>(lit, in.color.a);
 }
