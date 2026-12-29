@@ -312,12 +312,17 @@ impl SceneWorld3D {
                 bloom_from: sun.number("bloom_from", plain.bloom_from),
                 soft_highlights: sun.flag("soft_highlights", plain.soft_highlights),
                 saturation: sun.number("saturation", plain.saturation),
+                contrast: sun.number("contrast", plain.contrast),
+                corners: sun.number("corners", plain.corners),
+                outline: frame.look.outline,
             };
             frame.sky = Sky3D {
                 horizon: sun
                     .property("horizon")
                     .map(|_| sun.color("horizon", Color::WHITE)),
                 haze: sun.number("haze", 0.0),
+                clouds: sun.number("clouds", 0.0),
+                stars: sun.number("stars", 0.0),
             };
             let radius = sun.number("shadows", 0.0);
             frame.shadows = (radius > 0.0).then_some(SunShadows {

@@ -1,9 +1,11 @@
+mod air;
 pub mod camera;
 pub mod mesh;
 mod post;
 mod surface;
 mod world;
 
+pub use air::{Sprite3D, SpriteFacing, SpriteShape};
 pub use camera::Camera3D;
 pub(crate) use surface::flat as face_flat;
 pub use surface::{Material3D, Surface3D};
@@ -33,6 +35,7 @@ pub struct DrawCmd3D {
     pub tint: Color,
     pub glow: f32,
     pub rim: f32,
+    pub outlined: bool,
     pub surface: Surface3D,
 }
 
@@ -46,6 +49,7 @@ impl DrawCmd3D {
             tint: Color::WHITE,
             glow: 0.0,
             rim: 0.0,
+            outlined: false,
             surface: Surface3D::default(),
         }
     }
@@ -75,6 +79,12 @@ impl DrawCmd3D {
         self
     }
 
+    /// Draws the edge `Look3D::outline` asks for around everything marked so.
+    pub fn with_outline(mut self, outlined: bool) -> Self {
+        self.outlined = outlined;
+        self
+    }
+
     /// Only for meshes whose vertices don't name a surface of their own.
     pub fn with_surface(mut self, surface: Surface3D) -> Self {
         self.surface = surface;
@@ -94,6 +104,7 @@ impl DrawCmd3D {
 #[derive(Debug, Clone)]
 pub struct Viewmodel3D {
     pub camera: Camera3D,
+    pub sprites: Vec<Sprite3D>,
     pub(crate) draws: Vec<DrawCmd3D>,
 }
 
@@ -105,6 +116,7 @@ impl Viewmodel3D {
         camera.fov_y = 50.0f32.to_radians();
         Self {
             camera,
+            sprites: Vec::new(),
             draws: Vec::with_capacity(32),
         }
     }
@@ -149,6 +161,12 @@ pub struct Look3D {
     pub bloom_from: f32,
     pub soft_highlights: bool,
     pub saturation: f32,
+    /// Above 1 pushes darks and lights apart.
+    pub contrast: f32,
+    /// How much corners and creases darken, from 0 to 1.
+    pub corners: f32,
+    /// The color and the width in pixels at 1080p. Past 1 the color glows.
+    pub outline: Option<(Color, f32)>,
 }
 
 impl Default for Look3D {
@@ -158,6 +176,9 @@ impl Default for Look3D {
             bloom_from: 1.0,
             soft_highlights: false,
             saturation: 1.0,
+            contrast: 1.0,
+            corners: 0.0,
+            outline: None,
         }
     }
 }
@@ -169,12 +190,16 @@ pub struct Sky3D {
     /// The distance in meters at which things have mostly faded into the
     /// horizon, or 0 for clear air.
     pub haze: f32,
+    /// How much of the sky is clouds, from 0 to 1. Needs a horizon.
+    pub clouds: f32,
+    pub stars: f32,
 }
 
 pub(crate) struct RawPart {
     pub indices: std::ops::Range<u32>,
     pub glow: f32,
     pub rim: f32,
+    pub outlined: bool,
 }
 
 pub struct Frame3D {
@@ -192,6 +217,7 @@ pub struct Frame3D {
     pub foot_shadows: Vec<FootShadow>,
     pub look: Look3D,
     pub sky: Sky3D,
+    pub sprites: Vec<Sprite3D>,
     /// Seconds, for water and anything else that moves by itself.
     pub time: f32,
     pub(crate) draws: Vec<DrawCmd3D>,
@@ -223,6 +249,7 @@ impl Frame3D {
             foot_shadows: Vec::new(),
             look: Look3D::default(),
             sky: Sky3D::default(),
+            sprites: Vec::new(),
             time: 0.0,
             draws: Vec::with_capacity(256),
             new_meshes: Vec::new(),
@@ -256,7 +283,7 @@ impl Frame3D {
     }
 
     pub fn draw_raw(&mut self, vertices: &[V3], indices: &[u32]) {
-        self.draw_raw_glowing(vertices, indices, 0.0, 0.0);
+        self.draw_raw_glowing(vertices, indices, 0.0, 0.0, false);
     }
 
     pub fn draw_raw_glowing(
@@ -265,12 +292,14 @@ impl Frame3D {
         indices: &[u32],
         glow: f32,
         rim: f32,
+        outlined: bool,
     ) {
         let start = self.raw_idxs.len() as u32;
         self.raw_parts.push(RawPart {
             indices: start..start + indices.len() as u32,
             glow,
             rim,
+            outlined,
         });
         let base = self.raw_verts.len() as u32;
         self.raw_verts.extend_from_slice(vertices);

@@ -3,6 +3,8 @@ struct Look {
     bloom_from: f32,
     soft:       f32,
     saturation: f32,
+    outline:    vec4<f32>,
+    contrast:   f32,
 };
 
 @group(0) @binding(0) var picture: texture_2d<f32>;
@@ -36,9 +38,26 @@ fn spread(at: vec2<f32>, reach: f32) -> vec3<f32> {
     return sum / 16.0;
 }
 
+// How much of a pixel is the edge around something marked, whose alpha is 0.
+fn edge(at: vec2<f32>) -> f32 {
+    if look.outline.w <= 0.0 {
+        return 0.0;
+    }
+    let size = vec2<f32>(textureDimensions(picture));
+    let step = max(look.outline.w * size.y / 1080.0, 1.0) / size;
+    let own = 1.0 - textureSampleLevel(picture, smooth_sampler, at, 0.0).a;
+    var near = 0.0;
+    for (var i = 0; i < 12; i++) {
+        let angle = f32(i) * 0.523599;
+        let side = vec2<f32>(cos(angle), sin(angle)) * step;
+        near = max(near, 1.0 - textureSampleLevel(picture, smooth_sampler, at + side, 0.0).a);
+    }
+    return clamp(near - own, 0.0, 1.0);
+}
+
 @fragment
 fn fs_bright(in: Corner) -> @location(0) vec4<f32> {
-    let color = min(spread(in.at, 1.0), vec3<f32>(16.0));
+    let color = min(mix(spread(in.at, 1.0), look.outline.rgb, edge(in.at)), vec3<f32>(16.0));
     let brightest = max(color.r, max(color.g, color.b));
     let over = max(brightest - look.bloom_from, 0.0) / max(brightest, 0.0001);
     return vec4<f32>(color * over, 1.0);
@@ -55,16 +74,22 @@ fn fs_grow(in: Corner) -> @location(0) vec4<f32> {
 }
 
 const KNEE: f32 = 0.7;
+// The gray that contrast leaves alone, in linear light.
+const PIVOT: f32 = 0.22;
 
 @fragment
 fn fs_finish(in: Corner) -> @location(0) vec4<f32> {
     let seen = textureLoad(picture, vec2<i32>(in.clip.xy), 0);
-    var color = seen.rgb;
+    var color = mix(seen.rgb, look.outline.rgb, edge(in.at));
     if look.bloom > 0.0 {
         color += textureSampleLevel(haze, smooth_sampler, in.at, 0.0).rgb * look.bloom;
     }
     let gray = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
     color = max(mix(vec3<f32>(gray), color, look.saturation), vec3<f32>(0.0));
+    if look.contrast != 1.0 {
+        let level = max(dot(color, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0001);
+        color *= pow(level / PIVOT, look.contrast - 1.0);
+    }
     let brightest = max(color.r, max(color.g, color.b));
     if look.soft > 0.0 && brightest > KNEE {
         let over = (brightest - KNEE) / (1.0 - KNEE);
@@ -72,5 +97,5 @@ fn fs_finish(in: Corner) -> @location(0) vec4<f32> {
         let paler = 1.0 - exp(-max(brightest - 1.5, 0.0) * 0.12);
         color = mix(color * held / brightest, vec3<f32>(held), paler);
     }
-    return vec4<f32>(color, seen.a);
+    return vec4<f32>(color, 1.0);
 }

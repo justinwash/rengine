@@ -11,6 +11,9 @@ struct Settings {
     bloom_from: f32,
     soft: f32,
     saturation: f32,
+    outline: [f32; 4],
+    contrast: f32,
+    _pad: [f32; 3],
 }
 
 impl Settings {
@@ -20,6 +23,11 @@ impl Settings {
             bloom_from: look.bloom_from.max(0.0),
             soft: look.soft_highlights as u8 as f32,
             saturation: look.saturation,
+            outline: look.outline.map_or([0.0; 4], |(color, width)| {
+                [color.r, color.g, color.b, width.max(0.0)]
+            }),
+            contrast: look.contrast,
+            _pad: [0.0; 3],
         }
     }
 }

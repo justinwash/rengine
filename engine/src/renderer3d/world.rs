@@ -1,3 +1,4 @@
+use super::air::{self, AirPipelines, AirTextures, SpriteInstance};
 use super::mesh::{MeshId, Vertex3D as V3};
 use super::post::{PostPipelines, PostTextures, HDR};
 use super::{DrawCmd3D, Frame3D, Lamp3D, RawPart, SunShadows, Surface3D, MAX_FOOT_SHADOWS, MAX_LAMPS};
@@ -140,10 +141,10 @@ impl Uniforms {
             view_proj: view_proj.to_cols_array_2d(),
             shadow_proj: shadow_proj.to_cols_array_2d(),
             world_from_clip: view_proj.inverse().to_cols_array_2d(),
-            light_dir: [frame.light_dir.x, frame.light_dir.y, frame.light_dir.z, 0.0],
+            light_dir: frame.light_dir.extend(frame.look.corners.clamp(0.0, 1.0)).to_array(),
             light_color: [light.r, light.g, light.b, frame.light_intensity],
             ambient: [ambient.r, ambient.g, ambient.b, frame.ambient_intensity],
-            ground: [ground.r, ground.g, ground.b, 0.0],
+            ground: [ground.r, ground.g, ground.b, frame.sky.stars],
             settings: [
                 step,
                 lift,
@@ -152,7 +153,7 @@ impl Uniforms {
             ],
             eye: frame.camera.position.extend(frame.time).to_array(),
             sky: [sky.r, sky.g, sky.b, frame.sky.haze.max(0.0)],
-            horizon: [horizon.r, horizon.g, horizon.b, 0.0],
+            horizon: [horizon.r, horizon.g, horizon.b, frame.sky.clouds],
             lamps,
             foot_shadows,
         }
@@ -270,6 +271,7 @@ pub(crate) struct WorldView {
     vertices: StreamBuffer,
     indices: StreamBuffer,
     instances: StreamBuffer,
+    sprites: StreamBuffer,
     screen: ScreenTextures,
     shadow: ShadowMap,
     size: (u32, u32),
@@ -277,20 +279,23 @@ pub(crate) struct WorldView {
 
 struct ScreenTextures {
     post: PostTextures,
+    air: AirTextures,
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
 }
 
 impl ScreenTextures {
-    fn new(device: &wgpu::Device, post: &PostPipelines, size: (u32, u32)) -> Self {
+    fn new(device: &wgpu::Device, post: &PostPipelines, air: &AirPipelines, size: (u32, u32)) -> Self {
         let screen = |label, format| {
-            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             texture(device, label, format, size, SAMPLES, usage)
         };
+        let depth = screen("depth_texture", wgpu::TextureFormat::Depth32Float);
         Self {
+            air: air.textures(device, &depth, size),
             post: post.textures(device, size),
             color: screen("world_color_texture", HDR),
-            depth: screen("depth_texture", wgpu::TextureFormat::Depth32Float),
+            depth,
         }
     }
 }
@@ -374,6 +379,7 @@ pub(crate) struct WorldRenderer {
     camera_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
     post: PostPipelines,
+    air: AirPipelines,
     meshes: Vec<GpuMesh>,
 }
 
@@ -495,7 +501,7 @@ impl WorldRenderer {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
                 depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::Always,
+                depth_compare: wgpu::CompareFunction::LessEqual,
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -538,6 +544,7 @@ impl WorldRenderer {
         });
 
         Self {
+            air: AirPipelines::new(device, &camera_layout, SAMPLES),
             pipeline,
             sky_pipeline,
             shadow_pipeline,
@@ -575,7 +582,13 @@ impl WorldRenderer {
                 INITIAL_INSTANCES * std::mem::size_of::<Instance>(),
                 wgpu::BufferUsages::VERTEX,
             ),
-            screen: ScreenTextures::new(device, &self.post, size),
+            sprites: StreamBuffer::new(
+                device,
+                "sprite_buffer_3d",
+                INITIAL_INSTANCES * std::mem::size_of::<SpriteInstance>(),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            screen: ScreenTextures::new(device, &self.post, &self.air, size),
             shadow: ShadowMap::new(device, &self.shadow_layout, 1),
             size,
         }
@@ -591,7 +604,7 @@ impl WorldRenderer {
         let size = (width.max(1), height.max(1));
         let changed = size != view.size;
         if changed {
-            view.screen = ScreenTextures::new(device, &self.post, size);
+            view.screen = ScreenTextures::new(device, &self.post, &self.air, size);
             view.size = size;
         }
         changed
@@ -646,7 +659,7 @@ impl WorldRenderer {
                 Instance::new(
                     Mat4::IDENTITY,
                     Quat::IDENTITY,
-                    Color::WHITE,
+                    outlined(Color::WHITE, part.outlined),
                     [part.glow, part.rim],
                     Surface3D::default(),
                 )
@@ -662,6 +675,16 @@ impl WorldRenderer {
             .write(device, queue, bytemuck::cast_slice(&frame.raw_idxs));
         view.instances
             .write(device, queue, bytemuck::cast_slice(&instances));
+
+        let eye = frame.camera.position;
+        let turn = Quat::from_mat4(&world_from_view);
+        let mut sprites = air::instances(&frame.sprites, Mat4::IDENTITY, eye, turn);
+        let in_world = sprites.len() as u32;
+        sprites.extend(air::instances(&frame.viewmodel.sprites, world_from_view, eye, turn));
+        let all = sprites.len() as u32;
+        view.sprites.write(device, queue, bytemuck::cast_slice(&sprites));
+        let has_viewmodel = !viewmodel.is_empty() || all > in_world;
+        let has_air = frame.look.corners > 0.0 || in_world > 0;
 
         let uniforms = Uniforms::new(frame, frame.camera.view_projection(aspect));
         view.camera
@@ -689,18 +712,38 @@ impl WorldRenderer {
                 &view.camera,
                 "mesh3d_pass",
                 wgpu::LoadOp::Clear(frame.clear_color.to_wgpu()),
-                viewmodel.is_empty(),
+                Depth::New,
+                !has_viewmodel && !has_air,
             );
+            draw_raw(&mut pass, view, &frame.raw_parts);
+            self.draw_batches(&mut pass, world.iter());
             if frame.sky.horizon.is_some() {
                 pass.set_pipeline(&self.sky_pipeline);
                 pass.draw(0..3, 0..1);
-                pass.set_pipeline(&self.pipeline);
             }
-            draw_raw(&mut pass, view, &frame.raw_parts);
-            self.draw_batches(&mut pass, world.iter());
         }
 
-        if !viewmodel.is_empty() {
+        if has_air {
+            let air = &view.screen.air;
+            if frame.look.corners > 0.0 {
+                self.air.find_corners(encoder, &view.camera.bind_group, air);
+            }
+            let load = wgpu::LoadOp::Load;
+            let mut pass =
+                self.pass(encoder, view, &view.camera, "air3d_pass", load, Depth::ReadOnly, !has_viewmodel);
+            pass.set_bind_group(1, &air.from_both, &[]);
+            if frame.look.corners > 0.0 {
+                pass.set_pipeline(&self.air.darken);
+                pass.draw(0..3, 0..1);
+            }
+            if in_world > 0 {
+                pass.set_pipeline(&self.air.sprites);
+                pass.set_vertex_buffer(0, view.sprites.buffer.slice(..));
+                pass.draw(0..6, 0..in_world);
+            }
+        }
+
+        if has_viewmodel {
             let lens = frame.viewmodel.camera.projection_matrix(aspect);
             let uniforms = Uniforms::new(frame, lens * frame.camera.view_matrix());
             view.viewmodel
@@ -712,9 +755,15 @@ impl WorldRenderer {
                 &view.viewmodel,
                 "mesh3d_viewmodel_pass",
                 wgpu::LoadOp::Load,
+                Depth::New,
                 true,
             );
             self.draw_batches(&mut pass, viewmodel.iter());
+            if all > in_world {
+                pass.set_pipeline(&self.air.held_sprites);
+                pass.set_vertex_buffer(0, view.sprites.buffer.slice(..));
+                pass.draw(0..6, in_world..all);
+            }
         }
 
         self.post
@@ -728,6 +777,7 @@ impl WorldRenderer {
         camera: &CameraBinding,
         label: &str,
         load: wgpu::LoadOp<wgpu::Color>,
+        depth: Depth,
         last: bool,
     ) -> wgpu::RenderPass<'e> {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -747,9 +797,13 @@ impl WorldRenderer {
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &view.screen.depth,
-                depth_ops: Some(wgpu::Operations {
+                depth_ops: (depth == Depth::New).then_some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Discard,
+                    store: if last {
+                        wgpu::StoreOp::Discard
+                    } else {
+                        wgpu::StoreOp::Store
+                    },
                 }),
                 stencil_ops: None,
             }),
@@ -757,7 +811,9 @@ impl WorldRenderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.pipeline);
+        if depth == Depth::New {
+            pass.set_pipeline(&self.pipeline);
+        }
         pass.set_bind_group(0, &camera.bind_group, &[]);
         pass.set_bind_group(1, &view.shadow.bind_group, &[]);
         pass.set_vertex_buffer(1, view.instances.buffer.slice(..));
@@ -806,7 +862,7 @@ impl WorldRenderer {
             instances.push(Instance::new(
                 parent * cmd.transform_matrix(),
                 parent_rotation * cmd.rotation,
-                cmd.tint,
+                outlined(cmd.tint, cmd.outlined),
                 [cmd.glow, cmd.rim],
                 cmd.surface,
             ));
@@ -836,6 +892,17 @@ impl WorldRenderer {
             pass.draw_indexed(0..mesh.index_count, 0, batch.instances.clone());
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Depth {
+    New,
+    ReadOnly,
+}
+
+/// The picture's alpha says what gets an outline: 0 does.
+fn outlined(tint: Color, outlined: bool) -> Color {
+    Color::new(tint.r, tint.g, tint.b, if outlined { 0.0 } else { 1.0 })
 }
 
 fn draw_raw(pass: &mut wgpu::RenderPass, view: &WorldView, parts: &[RawPart]) {

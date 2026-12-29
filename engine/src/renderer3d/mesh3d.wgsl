@@ -441,6 +441,40 @@ fn sky_toward(direction: vec3<f32>) -> vec3<f32> {
     return color;
 }
 
+fn heap(at: vec2<f32>) -> f32 {
+    var sum = noise(at) * 0.5 + noise(at * 2.03 + 7.0) * 0.26;
+    sum += noise(at * 4.1 + 19.0) * 0.14 + noise(at * 8.3 + 31.0) * 0.07 + noise(at * 17.0 + 3.0) * 0.03;
+    return sum;
+}
+
+// Heaped clouds, lit on the side the sun is on.
+fn clouded(sky: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
+    var color = sky;
+    let high = smoothstep(0.0, 0.16, direction.y);
+    if u.ground.w > 0.0 {
+        let grid = direction.xz / (direction.y + 0.35) * 46.0;
+        let cell = floor(grid);
+        let star = hash(cell);
+        let spot = 1.0 - smoothstep(0.0, 0.09 + star * 0.1, distance(fract(grid), vec2<f32>(0.3 + 0.4 * hash(cell + 3.0), 0.3 + 0.4 * hash(cell + 7.0))));
+        color += vec3<f32>(0.9, 0.95, 1.0) * spot * step(0.86, star) * u.ground.w * high;
+    }
+    if u.horizon.w <= 0.0 || direction.y <= 0.0 {
+        return color;
+    }
+    let at = direction.xz / (direction.y + 0.16) * 0.95 + vec2<f32>(u.eye.w * 0.004, u.eye.w * 0.0017);
+    let floor_at = 0.72 - u.horizon.w * 0.42;
+    let here = heap(at);
+    let thick = smoothstep(floor_at, floor_at + 0.07, here);
+    let toward = normalize(u.light_dir.xz + vec2<f32>(0.001));
+    let shade = heap(at + toward * 0.14) - here;
+    let deep = smoothstep(floor_at, floor_at + 0.3, here);
+    let sun = max(dot(direction, u.light_dir.xyz), 0.0);
+    let bright = mix(vec3<f32>(1.0), u.light_color.rgb, 0.55) * (1.02 + pow(sun, 6.0) * 0.5);
+    let dim = mix(u.horizon.rgb, u.sky.rgb, 0.35) * 0.82 + 0.1 * u.light_color.rgb;
+    let puff = mix(bright, dim, clamp(0.12 + shade * 3.2 + deep * 0.55, 0.0, 1.0));
+    return mix(color, mix(puff, u.horizon.rgb, 1.0 - smoothstep(0.02, 0.3, direction.y)), thick * high);
+}
+
 struct SkyVertex {
     @builtin(position) clip: vec4<f32>,
     @location(0) at: vec2<f32>,
@@ -455,7 +489,8 @@ fn vs_sky(@builtin(vertex_index) index: u32) -> SkyVertex {
 @fragment
 fn fs_sky(in: SkyVertex) -> @location(0) vec4<f32> {
     let far = u.world_from_clip * vec4<f32>(in.at, 1.0, 1.0);
-    return vec4<f32>(sky_toward(normalize(far.xyz / far.w - u.eye.xyz)), 1.0);
+    let direction = normalize(far.xyz / far.w - u.eye.xyz);
+    return vec4<f32>(clouded(sky_toward(direction), direction), 1.0);
 }
 
 @fragment
@@ -495,5 +530,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let faded = 1.0 - exp(-pow(away / u.sky.w, 1.5));
         lit = mix(lit, u.horizon.rgb, faded);
     }
-    return vec4<f32>(lit, in.color.a);
+    return vec4<f32>(lit, step(0.5, in.color.a));
 }
