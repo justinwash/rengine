@@ -113,7 +113,7 @@ pub struct RollbackSession<I: InputT> {
     fixed_dt: f32,
     accumulator: f32,
     frame: u32,
-    desync_detected: bool,
+    desync_frame: Option<u32>,
     disconnected: bool,
     max_frames: Option<u32>,
     headless: bool,
@@ -185,7 +185,7 @@ impl<I: InputT> RollbackSession<I> {
             fixed_dt,
             accumulator: 0.0,
             frame: 0,
-            desync_detected: false,
+            desync_frame: None,
             disconnected: false,
             max_frames,
             headless,
@@ -205,7 +205,11 @@ impl<I: InputT> RollbackSession<I> {
         self.num_players
     }
     pub fn desync_detected(&self) -> bool {
-        self.desync_detected
+        self.desync_frame.is_some()
+    }
+    /// The first frame reported as different, if any.
+    pub fn desync_frame(&self) -> Option<u32> {
+        self.desync_frame
     }
     pub fn fixed_dt(&self) -> f32 {
         self.fixed_dt
@@ -306,7 +310,7 @@ impl<I: InputT> RollbackSession<I> {
                     }
                     Err(e) => {
                         log::error!("GGRS SyncTest error: {e:?}");
-                        self.desync_detected = true;
+                        self.desync_frame.get_or_insert(self.frame);
                     }
                 }
             }
@@ -323,9 +327,11 @@ impl<I: InputT> RollbackSession<I> {
                             log::warn!("GGRS: remote disconnected");
                             self.disconnected = true;
                         }
-                        ggrs::GgrsEvent::DesyncDetected { .. } => {
-                            log::error!("GGRS: DESYNC DETECTED");
-                            self.desync_detected = true;
+                        ggrs::GgrsEvent::DesyncDetected { frame, .. } => {
+                            if self.desync_frame.is_none() {
+                                log::error!("GGRS: DESYNC DETECTED at frame {frame}");
+                                self.desync_frame = Some(frame as u32);
+                            }
                         }
                         _ => {}
                     }
