@@ -2129,7 +2129,9 @@ pub trait Transport {
 - **Network conditions.** `RollbackConfig::conditions` delays and drops this side's outgoing packets, so a bad connection can be tested on one machine. Latency is one way.
 - **Handshake resend.** GGRS only retries a lost handshake packet after 200 ms without sending anything. Once the other peer is running, replies to it keep resetting that timer, so one lost packet could stall the start for seconds. `PacketSocket` resends an unanswered handshake request every 100 ms.
 
-`session.stats()` returns ping, frames ahead, ticks re-simulated in the last tick, and stalled ticks.
+`session.stats()` returns ping, frames ahead, ticks re-simulated in the last tick, stalled ticks, and whether the remote player disconnected.
+
+`session.tick_fraction()` is how far the current picture sits between the last tick and the next, from 0 to 1. Use it to blend positions so motion stays smooth when the frame rate and tick rate differ.
 
 ---
 

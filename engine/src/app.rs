@@ -2881,6 +2881,11 @@ impl Engine3D {
         })
     }
 
+    pub fn add_audio(&mut self, name: &str, bytes: &[u8]) -> AudioClip {
+        self.audio
+            .register_clip(PathBuf::from(name), Arc::from(bytes))
+    }
+
     pub fn load_audio<P: AsRef<Path>>(&mut self, path: P) -> Result<AudioClip, AssetError> {
         let resolved = self.assets.resolve_path(path.as_ref());
         let bytes = self.assets.load_bytes(path)?;

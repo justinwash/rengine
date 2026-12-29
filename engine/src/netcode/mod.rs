@@ -90,6 +90,7 @@ pub struct NetStats {
     pub frames_ahead: i32,
     pub resimulated: u32,
     pub stalled_ticks: u32,
+    pub disconnected: bool,
 }
 
 pub trait Rollbackable {
@@ -113,6 +114,7 @@ pub struct RollbackSession<I: InputT> {
     accumulator: f32,
     frame: u32,
     desync_detected: bool,
+    disconnected: bool,
     max_frames: Option<u32>,
     headless: bool,
     max_prediction: usize,
@@ -184,6 +186,7 @@ impl<I: InputT> RollbackSession<I> {
             accumulator: 0.0,
             frame: 0,
             desync_detected: false,
+            disconnected: false,
             max_frames,
             headless,
             max_prediction: config.max_prediction,
@@ -206,6 +209,9 @@ impl<I: InputT> RollbackSession<I> {
     }
     pub fn fixed_dt(&self) -> f32 {
         self.fixed_dt
+    }
+    pub fn tick_fraction(&self) -> f32 {
+        (self.accumulator / self.fixed_dt).clamp(0.0, 1.0)
     }
 
     pub fn confirmed_frame(&self) -> Option<i32> {
@@ -245,6 +251,7 @@ impl<I: InputT> RollbackSession<I> {
             frames_ahead: sess.frames_ahead(),
             resimulated: self.resimulated,
             stalled_ticks: self.stalled_ticks,
+            disconnected: self.disconnected,
         }
     }
 
@@ -314,6 +321,7 @@ impl<I: InputT> RollbackSession<I> {
                         }
                         ggrs::GgrsEvent::Disconnected { .. } => {
                             log::warn!("GGRS: remote disconnected");
+                            self.disconnected = true;
                         }
                         ggrs::GgrsEvent::DesyncDetected { .. } => {
                             log::error!("GGRS: DESYNC DETECTED");
