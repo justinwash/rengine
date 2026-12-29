@@ -266,6 +266,7 @@ impl SceneWorld3D {
             frame.ground_color = sun
                 .property("ground_color")
                 .map(|_| sun.color("ground_color", Color::WHITE));
+            frame.clear_color = sun.color("sky", frame.clear_color);
             let plain = Look3D::default();
             frame.look = Look3D {
                 bloom: sun.number("bloom", plain.bloom),
