@@ -151,7 +151,7 @@ Controls:
 
 - Hold right mouse to look, with WASD, Q and E to fly and Shift to go faster.
 - Wheel zooms, middle drag pans, F frames the selection or the whole scene.
-- Click selects, Ctrl+click adds to the selection.
+- Click selects, Ctrl+click adds to the selection. The scene tree unfolds and scrolls to what you picked.
 - `1` is the move tool: drag an arrow for one axis, or the block itself to slide it across the floor.
 - `2` is the size tool: drag a square to move that face of a block while the opposite face stays put.
 - `R` turns the selection a quarter turn, Delete removes it, Ctrl+D copies it.

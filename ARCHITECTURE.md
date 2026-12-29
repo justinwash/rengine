@@ -2109,7 +2109,7 @@ pub struct RollbackSession<I: InputT> {
     fixed_dt: f32,               // 1.0 / fps
     accumulator: f32,            // For fixed-timestep accumulation
     frame: u32,
-    desync_detected: bool,
+    desync_frame: Option<u32>,
     max_frames: Option<u32>,
     headless: bool,
 }

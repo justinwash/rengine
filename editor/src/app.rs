@@ -174,6 +174,8 @@ pub struct RengineNativeEditor {
     bottom_tab: BottomTab,
     project_scroll: f32,
     hierarchy_scroll: f32,
+    /// The tab and node the scene tree last scrolled to.
+    revealed_node: Option<(u64, u64)>,
     bottom_scroll: f32,
     file_browser_ui: Ui,
     file_browser_form: FileBrowserFormState,
@@ -281,6 +283,7 @@ impl Game for RengineNativeEditor {
             bottom_tab: BottomTab::Activity,
             project_scroll: 0.0,
             hierarchy_scroll: 0.0,
+            revealed_node: None,
             bottom_scroll: 0.0,
             file_browser_ui: make_file_browser_ui(),
             file_browser_form: FileBrowserFormState::default(),

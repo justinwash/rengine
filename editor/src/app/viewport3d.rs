@@ -1,4 +1,5 @@
 use super::*;
+use std::{cell::RefCell, rc::Rc};
 
 const SNAPS: [f32; 5] = [0.25, 0.5, 1.0, 0.1, 0.0];
 const HANDLE_PIXELS: f32 = 74.0;
@@ -45,6 +46,8 @@ pub(crate) struct Viewport3D {
     drag: Option<Drag3D>,
     look: Option<LookDrag>,
     place_at: Option<Vec3>,
+    /// The resolved scene, for one tab at one edit.
+    world: RefCell<Option<((u64, u64), Rc<SceneWorld3D>)>>,
 }
 
 impl Viewport3D {
@@ -59,6 +62,7 @@ impl Viewport3D {
             drag: None,
             look: None,
             place_at: None,
+            world: RefCell::new(None),
         }
     }
 
@@ -204,8 +208,18 @@ impl RengineNativeEditor {
         kinds
     }
 
-    fn world(&self) -> SceneWorld3D {
-        SceneWorld3D::from_nodes(&self.active_scene_tab().scene.nodes)
+    fn world(&self) -> Rc<SceneWorld3D> {
+        let tab = self.active_scene_tab();
+        let key = (tab.tab_id, tab.edit_revision);
+        let mut kept = self.viewport3d.world.borrow_mut();
+        match &*kept {
+            Some((of, world)) if *of == key => world.clone(),
+            _ => {
+                let world = Rc::new(SceneWorld3D::from_nodes(&tab.scene.nodes));
+                *kept = Some((key, world.clone()));
+                world
+            }
+        }
     }
 
     fn eye(&self, viewport: PanelRect) -> Eye {
@@ -614,6 +628,7 @@ impl RengineNativeEditor {
                 .map(tidy);
             }
         }
+        tab.mark_dirty();
     }
 
     pub(crate) fn frame_scene_3d(&mut self) {

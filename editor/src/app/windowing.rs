@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashMap;
 
 const VIEWPORT_BOX_SELECTION_CLICK_THRESHOLD: f32 = 6.0;
 
@@ -537,12 +538,13 @@ impl RengineNativeEditor {
             0.0
         };
 
+        let hierarchy_list_rect = scene_hierarchy_list_rect(layout.hierarchy);
         let hierarchy_line_count = if layout.hierarchy_open {
+            self.reveal_selected_node(hierarchy_list_rect.h);
             self.scene_node_lines().len()
         } else {
             0
         };
-        let hierarchy_list_rect = scene_hierarchy_list_rect(layout.hierarchy);
         let hierarchy_max = if layout.hierarchy_open {
             scroll_max_for_lines(hierarchy_line_count, hierarchy_list_rect)
         } else {
@@ -1571,38 +1573,36 @@ impl RengineNativeEditor {
         buttons
     }
 
-    pub(crate) fn scene_node_lines(&self) -> Vec<SceneNodeLine> {
-        let mut lines = Vec::new();
-        let roots = self.active_scene_tab().scene.root_ids();
-        for root_id in roots {
-            self.collect_scene_node_lines(root_id, 0, &mut lines);
+    /// Unfolds and scrolls the scene tree to a newly selected node, wherever it
+    /// was picked. A row already in sight stays where it is.
+    fn reveal_selected_node(&mut self, height: f32) {
+        let tab = self.active_scene_tab();
+        let wanted = tab.selected_node.map(|id| (tab.tab_id, id));
+        if self.revealed_node == wanted {
+            return;
         }
-        lines
+        self.revealed_node = wanted;
+        let Some((_, id)) = wanted else {
+            return;
+        };
+        let tab = self.active_scene_tab_mut();
+        let mut above = tab.scene.node(id).and_then(|node| node.parent);
+        for _ in 0..tab.scene.nodes.len() {
+            let Some(parent) = above else {
+                break;
+            };
+            tab.collapsed_nodes.remove(&parent);
+            above = tab.scene.node(parent).and_then(|node| node.parent);
+        }
+        let row = self.scene_node_lines().iter().position(|l| l.node_id == id);
+        if let Some(row) = row {
+            self.hierarchy_scroll = scroll_to_row(self.hierarchy_scroll, row, height);
+        }
     }
 
-    pub(crate) fn collect_scene_node_lines(
-        &self,
-        node_id: u64,
-        depth: usize,
-        lines: &mut Vec<SceneNodeLine>,
-    ) {
-        if let Some(node) = self.active_scene_tab().scene.node(node_id) {
-            let child_ids = self.active_scene_tab().scene.child_ids(node_id);
-            let is_collapsed = self.active_scene_tab().collapsed_nodes.contains(&node_id);
-            lines.push(SceneNodeLine {
-                node_id,
-                depth,
-                label: format!("{} {}", node.kind.short_label(), node.name),
-                has_children: !child_ids.is_empty(),
-                is_collapsed,
-            });
-
-            if !is_collapsed {
-                for child_id in child_ids {
-                    self.collect_scene_node_lines(child_id, depth + 1, lines);
-                }
-            }
-        }
+    pub(crate) fn scene_node_lines(&self) -> Vec<SceneNodeLine> {
+        let tab = self.active_scene_tab();
+        scene_node_lines_of(&tab.scene.nodes, &tab.collapsed_nodes)
     }
 
     pub(crate) fn viewport_node_rects(&self, viewport: PanelRect) -> Vec<(u64, PanelRect)> {
@@ -1786,6 +1786,43 @@ pub(crate) fn button_preferred_width(label: &str) -> f32 {
     label.chars().count() as f32 * 8.6 + 30.0
 }
 
+fn scroll_to_row(scroll: f32, row: usize, height: f32) -> f32 {
+    let top = row as f32 * LINE_HEIGHT;
+    if top >= scroll && top + LINE_HEIGHT <= scroll + height {
+        scroll
+    } else {
+        (top - (height - LINE_HEIGHT) * 0.5).max(0.0)
+    }
+}
+
+fn scene_node_lines_of(nodes: &[SceneNode], collapsed: &HashSet<u64>) -> Vec<SceneNodeLine> {
+    let mut children: HashMap<Option<u64>, Vec<&SceneNode>> = HashMap::new();
+    for node in nodes {
+        children.entry(node.parent).or_default().push(node);
+    }
+    let mut waiting: Vec<(&SceneNode, usize)> = Vec::new();
+    let open = |waiting: &mut Vec<_>, parent: Option<u64>, depth: usize| {
+        let below = children.get(&parent).into_iter().flatten();
+        waiting.extend(below.rev().map(|node| (*node, depth)));
+    };
+    open(&mut waiting, None, 0);
+    let mut lines = Vec::with_capacity(nodes.len());
+    while let Some((node, depth)) = waiting.pop() {
+        let is_collapsed = collapsed.contains(&node.id);
+        lines.push(SceneNodeLine {
+            node_id: node.id,
+            depth,
+            label: format!("{} {}", node.kind.short_label(), node.name),
+            has_children: children.contains_key(&Some(node.id)),
+            is_collapsed,
+        });
+        if !is_collapsed {
+            open(&mut waiting, Some(node.id), depth + 1);
+        }
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1805,6 +1842,35 @@ mod tests {
             transform3d: None,
             properties: std::collections::HashMap::new(),
         }
+    }
+
+    #[test]
+    fn the_scene_tree_keeps_file_order_and_hides_what_is_folded() {
+        let child = |id, parent| SceneNode {
+            parent: Some(parent),
+            ..test_node(id, [0.0; 2], [1.0; 2])
+        };
+        let root = |id| test_node(id, [0.0; 2], [1.0; 2]);
+        let nodes = [child(5, 1), root(1), root(2), child(3, 1), child(4, 3), child(9, 77)];
+        let shown = |folded: &[u64]| {
+            scene_node_lines_of(&nodes, &folded.iter().copied().collect())
+                .iter()
+                .map(|line| (line.node_id, line.depth, line.has_children))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown(&[]),
+            [(1, 0, true), (5, 1, false), (3, 1, true), (4, 2, false), (2, 0, false)]
+        );
+        assert_eq!(shown(&[1]), [(1, 0, true), (2, 0, false)]);
+    }
+
+    #[test]
+    fn the_scene_tree_only_scrolls_for_rows_out_of_sight() {
+        let height = LINE_HEIGHT * 11.0;
+        assert_eq!(scroll_to_row(0.0, 10, height), 0.0);
+        assert_eq!(scroll_to_row(0.0, 100, height), LINE_HEIGHT * 95.0);
+        assert_eq!(scroll_to_row(LINE_HEIGHT * 95.0, 1, height), 0.0);
     }
 
     #[test]
