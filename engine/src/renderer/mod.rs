@@ -458,18 +458,41 @@ pub(crate) struct Renderer {
 /// overrides the order. wgpu only honours this when the app asks for it, which
 /// the previous hardcoded `Backends::all()` did not - setting the variable had
 /// no effect at all. That is fixed here.
-fn pick_backends() -> Vec<wgpu::Backends> {
+fn pick_backends(prefer_dx12: bool) -> Vec<wgpu::Backends> {
     if let Some(env) = wgpu::Backends::from_env() {
         if !env.is_empty() {
             return vec![env];
         }
     }
-    vec![
+    let mut backends = vec![
         wgpu::Backends::VULKAN,
         wgpu::Backends::METAL,
         wgpu::Backends::DX12,
         wgpu::Backends::GL,
-    ]
+    ];
+    if prefer_dx12 && cfg!(windows) && !running_under_wine() {
+        backends.swap(0, 2);
+    }
+    backends
+}
+
+#[cfg(windows)]
+fn running_under_wine() -> bool {
+    use std::ffi::{c_char, c_void};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleA(name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    unsafe {
+        let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr());
+        !ntdll.is_null() && !GetProcAddress(ntdll, c"wine_get_version".as_ptr()).is_null()
+    }
+}
+
+#[cfg(not(windows))]
+fn running_under_wine() -> bool {
+    false
 }
 
 /// Create the swap surface, adapter, device and surface configuration, retrying
@@ -486,6 +509,7 @@ pub(crate) async fn init_device(
     present_mode: wgpu::PresentMode,
     width: u32,
     height: u32,
+    prefer_dx12: bool,
 ) -> Result<
     (
         wgpu::Surface<'static>,
@@ -497,7 +521,7 @@ pub(crate) async fn init_device(
     String,
 > {
     let mut last_error = "no wgpu backend was available".to_string();
-    for backend in pick_backends() {
+    for backend in pick_backends(prefer_dx12) {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: backend,
             ..Default::default()
@@ -567,7 +591,7 @@ impl Renderer {
     pub async fn new(window: Arc<Window>, present_mode: wgpu::PresentMode) -> Result<Self, String> {
         let size = window.inner_size();
         let (surface, device, queue, surface_config, surface_format) =
-            init_device(window, present_mode, size.width, size.height).await?;
+            init_device(window, present_mode, size.width, size.height, false).await?;
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sprite_shader"),

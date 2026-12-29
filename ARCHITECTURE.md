@@ -231,6 +231,7 @@ pub struct EngineConfig {
     pub max_fps: Option<u32>, // 3D loops only; None → unlimited
     pub fullscreen: bool,   // 3D loops only; borderless
     pub background: bool,   // 3D loops only; don't take focus or the mouse
+    pub prefer_dx12: bool,  // 3D loops only; DX12 before Vulkan on real Windows, not Wine/Proton
     pub headless: bool,     // Skip window creation visibility + mute audio
     pub hot_reload: bool,   // File-watching for assets at runtime
     pub show_fps: bool,     // Render FPS counter overlay on canvas

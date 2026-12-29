@@ -325,10 +325,21 @@ fn frame_uniforms(frame: &Frame3D, view_proj: Mat4) -> Uniforms {
 }
 
 impl Renderer3D {
-    pub async fn new(window: Arc<Window>, present_mode: wgpu::PresentMode) -> Result<Self, String> {
+    pub async fn new(
+        window: Arc<Window>,
+        present_mode: wgpu::PresentMode,
+        prefer_dx12: bool,
+    ) -> Result<Self, String> {
         let size = window.inner_size();
         let (surface, device, queue, surface_config, surface_format) =
-            crate::renderer::init_device(window, present_mode, size.width, size.height).await?;
+            crate::renderer::init_device(
+                window,
+                present_mode,
+                size.width,
+                size.height,
+                prefer_dx12,
+            )
+            .await?;
 
         let depth_view =
             Self::create_depth_texture(&device, surface_config.width, surface_config.height);

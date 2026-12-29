@@ -581,6 +581,9 @@ pub struct EngineConfig {
     pub fullscreen: bool,
     /// Open the 3D loops' window without taking focus or the mouse.
     pub background: bool,
+    /// Try DirectX 12 before Vulkan in the 3D loops, on real Windows only
+    /// (not Wine or Proton). `WGPU_BACKEND` still overrides it.
+    pub prefer_dx12: bool,
     pub headless: bool,
     pub hot_reload: bool,
     pub show_fps: bool,
@@ -613,6 +616,7 @@ impl Default for EngineConfig {
             max_fps: None,
             fullscreen: false,
             background: false,
+            prefer_dx12: false,
             headless: false,
             hot_reload: true,
             show_fps: true,
@@ -3245,7 +3249,11 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
     } else {
         wgpu::PresentMode::AutoNoVsync
     };
-    let renderer = pollster::block_on(Renderer3D::new(window.clone(), present_mode))?;
+    let renderer = pollster::block_on(Renderer3D::new(
+        window.clone(),
+        present_mode,
+        config.prefer_dx12,
+    ))?;
 
     if config.fullscreen && !headless {
         window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
@@ -3538,7 +3546,11 @@ where
     } else {
         wgpu::PresentMode::AutoNoVsync
     };
-    let renderer = pollster::block_on(Renderer3D::new(window.clone(), present_mode))?;
+    let renderer = pollster::block_on(Renderer3D::new(
+        window.clone(),
+        present_mode,
+        config.prefer_dx12,
+    ))?;
 
     if config.fullscreen && !headless {
         window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
