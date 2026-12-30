@@ -362,6 +362,7 @@ pub(super) fn texture(
 ) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some(label),
             size: wgpu::Extent3d {
                 width,
@@ -442,13 +443,13 @@ impl WorldRenderer {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh3d_pipeline_layout"),
-            bind_group_layouts: &[&camera_layout, &shadow_layout],
+            bind_group_layouts: &[Some(&camera_layout), Some(&shadow_layout)],
             immediate_size: 0,
         });
         let shadow_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("shadow3d_pipeline_layout"),
-                bind_group_layouts: &[&camera_layout],
+                bind_group_layouts: &[Some(&camera_layout)],
                 immediate_size: 0,
             });
 
@@ -461,7 +462,7 @@ impl WorldRenderer {
                     vertex: wgpu::VertexState {
                         module: &shader,
                         entry_point: Some("vs_main"),
-                        buffers: &[V3::desc(), Instance::desc()],
+                        buffers: &[Some(V3::desc()), Some(Instance::desc())],
                         compilation_options: Default::default(),
                     },
                     fragment: Some(wgpu::FragmentState {
@@ -485,8 +486,8 @@ impl WorldRenderer {
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: wgpu::TextureFormat::Depth32Float,
-                        depth_write_enabled: true,
-                        depth_compare: wgpu::CompareFunction::Less,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::Less),
                         stencil: wgpu::StencilState::default(),
                         bias: wgpu::DepthBiasState::default(),
                     }),
@@ -527,8 +528,8 @@ impl WorldRenderer {
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::LessEqual,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -546,7 +547,7 @@ impl WorldRenderer {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_shadow"),
-                buffers: &[V3::desc(), Instance::desc()],
+                buffers: &[Some(V3::desc()), Some(Instance::desc())],
                 compilation_options: Default::default(),
             },
             fragment: None,
@@ -556,8 +557,8 @@ impl WorldRenderer {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: SHADOW_FORMAT,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState {
                     constant: 2,

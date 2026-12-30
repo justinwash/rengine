@@ -217,12 +217,12 @@ impl AirPipelines {
 
         const SPRITE: [wgpu::VertexAttribute; 4] =
             wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
-        let buffers = [wgpu::VertexBufferLayout {
+        let buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<SpriteInstance>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &SPRITE,
-        }];
-        let pipeline = |vertex, fragment, groups: &[&wgpu::BindGroupLayout], format, blend, on_world: Option<bool>| {
+        })];
+        let pipeline = |vertex, fragment, groups: &[Option<&wgpu::BindGroupLayout>], format, blend, on_world: Option<bool>| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(fragment),
                 bind_group_layouts: groups,
@@ -255,12 +255,12 @@ impl AirPipelines {
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: on_world.map(|hidden_by_walls| wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: false,
-                    depth_compare: if hidden_by_walls {
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(if hidden_by_walls {
                         wgpu::CompareFunction::Less
                     } else {
                         wgpu::CompareFunction::Always
-                    },
+                    }),
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
@@ -283,10 +283,10 @@ impl AirPipelines {
         use wgpu::BlendFactor::{Dst, One, OneMinusSrcAlpha, Zero};
         let layered = mixed(One, OneMinusSrcAlpha);
         Self {
-            corners: pipeline("vs_cover", "fs_corners", &[camera, &depth_layout], CORNERS, None, None),
-            darken: pipeline("vs_cover", "fs_darken", &[camera, &both_layout], HDR, mixed(Dst, Zero), Some(false)),
-            sprites: pipeline("vs_sprite", "fs_sprite", &[camera, &both_layout], HDR, layered, Some(true)),
-            held_sprites: pipeline("vs_sprite", "fs_held_sprite", &[camera], HDR, layered, Some(true)),
+            corners: pipeline("vs_cover", "fs_corners", &[Some(camera), Some(&depth_layout)], CORNERS, None, None),
+            darken: pipeline("vs_cover", "fs_darken", &[Some(camera), Some(&both_layout)], HDR, mixed(Dst, Zero), Some(false)),
+            sprites: pipeline("vs_sprite", "fs_sprite", &[Some(camera), Some(&both_layout)], HDR, layered, Some(true)),
+            held_sprites: pipeline("vs_sprite", "fs_held_sprite", &[Some(camera)], HDR, layered, Some(true)),
             depth_layout,
             both_layout,
         }

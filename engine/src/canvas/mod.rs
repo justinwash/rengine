@@ -1880,7 +1880,7 @@ fn build_pipeline(
 
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("canvas_pipeline_layout"),
-        bind_group_layouts: &[font_bgl],
+        bind_group_layouts: &[Some(font_bgl)],
         immediate_size: 0,
     });
 
@@ -1890,7 +1890,7 @@ fn build_pipeline(
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vs_main"),
-            buffers: &[CanvasVertex::desc()],
+            buffers: &[Some(CanvasVertex::desc())],
             compilation_options: Default::default(),
         },
         fragment: Some(wgpu::FragmentState {

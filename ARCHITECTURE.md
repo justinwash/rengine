@@ -162,7 +162,7 @@ Sample presentation conventions used across `samples/`:
 | Dependency | Purpose |
 |---|---|
 | `winit 0.29` | Window creation + event loop |
-| `wgpu 28` | GPU abstraction (Vulkan/Metal/DX12/WebGPU) |
+| `wgpu 31` | GPU abstraction (Vulkan/Metal/DX12/WebGPU) |
 | `glam 0.32` | Math (Vec2, Vec3, Mat4) |
 | `bytemuck 1` | Zero-copy GPU buffer casting |
 | `pollster 0.4` | Block on async (used to init wgpu synchronously) |

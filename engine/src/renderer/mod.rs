@@ -410,7 +410,9 @@ pub(crate) fn read_back_texture(
         .map_err(|error| format!("capture readback channel failed: {error}"))?;
     map_result?;
 
-    let mapped = slice.get_mapped_range();
+    let mapped = slice
+        .get_mapped_range()
+        .map_err(|error| format!("capture readback failed: {error}"))?;
     let mut rgba8 = vec![0; (width * height * BYTES_PER_PIXEL) as usize];
     let row_bytes = (width * BYTES_PER_PIXEL) as usize;
     let padded_row_bytes = padded_bytes_per_row as usize;
@@ -581,9 +583,10 @@ pub(crate) async fn init_device(
 > {
     let mut last_error = "no wgpu backend was available".to_string();
     for backend in pick_backends(prefer_dx12) {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: backend,
-            ..Default::default()
+            backend_options: wgpu::BackendOptions::from_env_or_default(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let surface = match instance.create_surface(window.clone()) {
             Ok(surface) => surface,
@@ -597,6 +600,7 @@ pub(crate) async fn init_device(
                 power_preference: wgpu::PowerPreference::default(),
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await
         {
@@ -626,12 +630,13 @@ pub(crate) async fn init_device(
         let surface_format = caps
             .formats
             .iter()
-            .find(|f| f.is_srgb())
+            .find(|f| f.has_srgb_suffix())
             .copied()
             .unwrap_or(caps.formats[0]);
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
+            color_space: wgpu::SurfaceColorSpace::Auto,
             width: width.max(1),
             height: height.max(1),
             present_mode: present_mode_from_env().unwrap_or(present_mode),
@@ -701,7 +706,7 @@ impl Renderer {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sprite_pipeline_layout"),
-            bind_group_layouts: &[&projection_bgl, &texture_bgl],
+            bind_group_layouts: &[Some(&projection_bgl), Some(&texture_bgl)],
             immediate_size: 0,
         });
 
@@ -711,7 +716,7 @@ impl Renderer {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[Vertex::desc()],
+                buffers: &[Some(Vertex::desc())],
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -915,6 +920,7 @@ impl Renderer {
         let mip_level_count = chain.len().max(1) as u32;
 
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some(label),
             size,
             mip_level_count,
@@ -1514,13 +1520,15 @@ impl Renderer {
 
     pub fn render_frame(&mut self, frame: &mut Frame, postfx_chain: &PostFxChain) {
         let output = match self.surface.get_current_texture() {
-            Ok(t) => t,
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+            wgpu::CurrentSurfaceTexture::Success(t)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
                 self.surface.configure(&self.device, &self.surface_config);
                 return;
             }
-            Err(e) => {
-                log::error!("Surface error: {e:?}");
+            wgpu::CurrentSurfaceTexture::Occluded => return,
+            other => {
+                log::error!("Surface error: {other:?}");
                 return;
             }
         };
@@ -1542,7 +1550,7 @@ impl Renderer {
         );
 
         self.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
+        self.queue.present(output);
     }
 
     pub fn capture_frame_rgba(
@@ -1553,6 +1561,7 @@ impl Renderer {
         let width = self.surface_config.width.max(1);
         let height = self.surface_config.height.max(1);
         let capture_texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some("capture_texture"),
             size: wgpu::Extent3d {
                 width,
@@ -1603,6 +1612,7 @@ impl Renderer {
 
     pub fn init_offscreen(&mut self, width: u32, height: u32, scale_mode: ScaleMode) {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some("offscreen_target"),
             size: wgpu::Extent3d {
                 width,
@@ -1675,7 +1685,7 @@ impl Renderer {
             .device
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("blit_pipeline_layout"),
-                bind_group_layouts: &[&blit_bgl],
+                bind_group_layouts: &[Some(&blit_bgl)],
                 immediate_size: 0,
             });
 

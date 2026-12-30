@@ -316,6 +316,7 @@ impl PostFxPipeline {
         label: &str,
     ) -> (wgpu::Texture, wgpu::TextureView, wgpu::BindGroup) {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some(&format!("postfx_target_{label}")),
             size: wgpu::Extent3d {
                 width,
@@ -359,7 +360,7 @@ impl PostFxPipeline {
 
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(&format!("postfx_layout_{i}")),
-                bind_group_layouts: &[&self.texture_bgl, &self.uniform_bgl],
+                bind_group_layouts: &[Some(&self.texture_bgl), Some(&self.uniform_bgl)],
                 immediate_size: 0,
             });
 

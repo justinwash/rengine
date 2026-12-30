@@ -10,7 +10,7 @@ rollback = ["dep:ggrs", "dep:bincode"]
 
 [dependencies]
 winit = "0.29"
-wgpu = "28"
+wgpu = "31"
 glam = "0.32"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"

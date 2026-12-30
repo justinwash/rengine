@@ -97,7 +97,7 @@ pub use netcode::{
     SessionMode, Transport, UdpTransport,
 };
 
-pub use app::{run3d, run3d_with_scenes, Engine3D, Game3D};
+pub use app::{run3d, run3d_with_scenes, Engine3D, Game3D, GPU_LOST};
 pub use renderer3d::{cube_mesh, floor_quad, wall_quad};
 pub use renderer3d::{
     Camera3D, Detail3D, DrawCmd3D, FootShadow, Frame3D, Lamp3D, Look3D, Material3D, MeshId, Sky3D, Sprite3D, SpriteFacing, SpriteShape,

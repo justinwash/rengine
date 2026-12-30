@@ -634,6 +634,7 @@ fn atlas_bind_group(
 
 fn atlas_texture(device: &wgpu::Device, label: &'static str, size: u32) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: Some(label),
         size: wgpu::Extent3d {
             width: size,

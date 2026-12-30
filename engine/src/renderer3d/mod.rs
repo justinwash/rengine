@@ -520,6 +520,7 @@ impl Renderer3D {
         };
 
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some("canvas_texture_3d"),
             size,
             mip_level_count: 1,
@@ -586,6 +587,7 @@ impl Renderer3D {
         };
 
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some("canvas_texture_3d"),
             size,
             mip_level_count: 1,
@@ -665,13 +667,15 @@ impl Renderer3D {
             return;
         }
         let output = match self.surface.get_current_texture() {
-            Ok(t) => t,
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+            wgpu::CurrentSurfaceTexture::Success(t)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
                 self.surface.configure(&self.device, &self.surface_config);
                 return;
             }
-            Err(e) => {
-                log::error!("Surface error: {e:?}");
+            wgpu::CurrentSurfaceTexture::Occluded => return,
+            other => {
+                log::error!("Surface error: {other:?}");
                 return;
             }
         };
@@ -686,13 +690,14 @@ impl Renderer3D {
             });
         self.encode_frame_to_view(&mut encoder, frame, &swap_view);
         self.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
+        self.queue.present(output);
     }
 
     pub fn capture_frame_rgba(&mut self, frame: &mut Frame3D) -> Result<CapturedFrame, String> {
         let width = self.surface_config.width.max(1);
         let height = self.surface_config.height.max(1);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some("capture_texture_3d"),
             size: wgpu::Extent3d {
                 width,
@@ -724,6 +729,8 @@ impl Renderer3D {
         )
     }
 
+    /// Never draw the scene straight onto `output_view`: with a depth buffer, that
+    /// makes Nvidia's Vulkan driver on Windows log errors and drop the GPU.
     fn encode_frame_to_view(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -829,6 +836,7 @@ impl Renderer3D {
         self.world.resize(&mut self.view, width, height);
 
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
             label: Some("offscreen_target_3d"),
             size: wgpu::Extent3d {
                 width,
@@ -901,7 +909,7 @@ impl Renderer3D {
             .device
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("blit_pipeline_layout_3d"),
-                bind_group_layouts: &[&blit_bgl],
+                bind_group_layouts: &[Some(&blit_bgl)],
                 immediate_size: 0,
             });
 

@@ -2659,7 +2659,8 @@ mod frame_limiter_tests {
     }
 }
 
-const GPU_LOST: &str = "the graphics driver stopped responding, so the game had to close";
+/// The error the 3D loops end with when the graphics card is gone.
+pub const GPU_LOST: &str = "the graphics driver stopped responding, so the game had to close";
 
 fn gamepads_3d(config: &EngineConfig, headless: bool) -> Option<GamepadSystem> {
     (!headless && !config.background)
