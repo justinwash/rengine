@@ -2,6 +2,9 @@ use std::collections::HashSet;
 use winit::event::{ElementState, Ime};
 use winit::keyboard::KeyCode;
 
+/// Left, right, middle, then the two on the side: back and forward.
+pub const MOUSE_BUTTONS: usize = 5;
+
 #[derive(Clone)]
 pub struct InputState {
     keys_down: HashSet<KeyCode>,
@@ -16,9 +19,9 @@ pub struct InputState {
     keys_released: HashSet<KeyCode>,
     mouse_delta: (f64, f64),
     mouse_position: (f32, f32),
-    mouse_buttons: [bool; 3],
-    mouse_buttons_pressed: [bool; 3],
-    mouse_buttons_released: [bool; 3],
+    mouse_buttons: [bool; MOUSE_BUTTONS],
+    mouse_buttons_pressed: [bool; MOUSE_BUTTONS],
+    mouse_buttons_released: [bool; MOUSE_BUTTONS],
     scroll_delta: (f32, f32),
     committed_text: String,
     ime_preedit: Option<(String, Option<(usize, usize)>)>,
@@ -33,9 +36,9 @@ impl InputState {
             keys_released: HashSet::new(),
             mouse_delta: (0.0, 0.0),
             mouse_position: (0.0, 0.0),
-            mouse_buttons: [false; 3],
-            mouse_buttons_pressed: [false; 3],
-            mouse_buttons_released: [false; 3],
+            mouse_buttons: [false; MOUSE_BUTTONS],
+            mouse_buttons_pressed: [false; MOUSE_BUTTONS],
+            mouse_buttons_released: [false; MOUSE_BUTTONS],
             scroll_delta: (0.0, 0.0),
             committed_text: String::new(),
             ime_preedit: None,
@@ -214,7 +217,7 @@ impl InputState {
     }
 
     pub(crate) fn handle_mouse_button(&mut self, button: usize, state: ElementState) {
-        if button < 3 {
+        if button < MOUSE_BUTTONS {
             match state {
                 ElementState::Pressed => {
                     if !self.mouse_buttons[button] {
@@ -272,8 +275,8 @@ impl InputState {
         self.press_counts.clear();
         self.keys_released.clear();
         self.mouse_delta = (0.0, 0.0);
-        self.mouse_buttons_pressed = [false; 3];
-        self.mouse_buttons_released = [false; 3];
+        self.mouse_buttons_pressed = [false; MOUSE_BUTTONS];
+        self.mouse_buttons_released = [false; MOUSE_BUTTONS];
         self.scroll_delta = (0.0, 0.0);
         self.committed_text.clear();
     }

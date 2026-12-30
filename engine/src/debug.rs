@@ -210,7 +210,7 @@ pub struct DebugUiState {
     history_index: Option<usize>,
     pending_commands: VecDeque<String>,
     input_mode: DebugTextInputMode,
-    captured_mouse_buttons: [bool; 3],
+    captured_mouse_buttons: [bool; crate::input::keyboard::MOUSE_BUTTONS],
     /// Whether F3, F4 and the backquote key open the overlay and console.
     /// Off in a shipped game, so a player never lands in a developer panel.
     hotkeys: bool,
@@ -233,7 +233,7 @@ impl DebugUiState {
             history_index: None,
             pending_commands: VecDeque::new(),
             input_mode: DebugTextInputMode::None,
-            captured_mouse_buttons: [false; 3],
+            captured_mouse_buttons: [false; crate::input::keyboard::MOUSE_BUTTONS],
             hotkeys: true,
         }
     }
@@ -265,7 +265,7 @@ impl DebugUiState {
             self.input_mode = DebugTextInputMode::None;
             self.preedit = None;
             self.history_index = None;
-            self.captured_mouse_buttons = [false; 3];
+            self.captured_mouse_buttons = [false; crate::input::keyboard::MOUSE_BUTTONS];
         }
     }
 

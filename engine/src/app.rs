@@ -2163,6 +2163,8 @@ pub fn run<G: Game>(config: EngineConfig) -> Result<(), Box<dyn std::error::Erro
                         MouseButton::Left => 0,
                         MouseButton::Right => 1,
                         MouseButton::Middle => 2,
+                        MouseButton::Back => 3,
+                        MouseButton::Forward => 4,
                         _ => return,
                     };
                     let window_size = engine.window_size();
@@ -2411,6 +2413,8 @@ where
                         MouseButton::Left => 0,
                         MouseButton::Right => 1,
                         MouseButton::Middle => 2,
+                        MouseButton::Back => 3,
+                        MouseButton::Forward => 4,
                         _ => return,
                     };
                     let window_size = engine.window_size();
@@ -3528,6 +3532,8 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
                         MouseButton::Left => 0,
                         MouseButton::Right => 1,
                         MouseButton::Middle => 2,
+                        MouseButton::Back => 3,
+                        MouseButton::Forward => 4,
                         _ => return,
                     };
                     let window_size = engine.window_size();
@@ -3832,6 +3838,8 @@ where
                         MouseButton::Left => 0,
                         MouseButton::Right => 1,
                         MouseButton::Middle => 2,
+                        MouseButton::Back => 3,
+                        MouseButton::Forward => 4,
                         _ => return,
                     };
                     let window_size = engine.window_size();
