@@ -18,6 +18,7 @@ struct Uniforms {
     horizon:     vec4<f32>,
     lamps:       array<Lamp, 32>,
     foot_shadows: array<vec4<f32>, 8>,
+    detail:      vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -482,7 +483,7 @@ fn finish(in: VertexOutput, n: vec3<f32>) -> vec4<f32> {
         let step = max(pixel, 0.002);
         var here = 0.0;
         var slope = vec2<f32>(0.0);
-        for (var i = 0u; i < 3u; i++) {
+        for (var i = 0u; i < select(1u, 3u, u.detail.x > 0.0); i++) {
             let aside_by = vec2<f32>(f32(i == 1u), f32(i == 2u));
             let spot = relief(material, place + aside_by * step, pixel);
             if i == 0u {

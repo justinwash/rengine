@@ -10,7 +10,6 @@ const INITIAL_VERTICES: usize = 4096;
 const INITIAL_INDICES: usize = 8192;
 const INITIAL_INSTANCES: usize = 256;
 const SAMPLES: u32 = 4;
-const SHADOW_SIZE: u32 = 4096;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
 
 #[repr(C)]
@@ -108,6 +107,8 @@ struct Uniforms {
     horizon: [f32; 4],
     lamps: [LampUniform; MAX_LAMPS],
     foot_shadows: [[f32; 4]; MAX_FOOT_SHADOWS],
+    /// Whether materials are drawn in relief, then three spare.
+    detail: [f32; 4],
 }
 
 impl Uniforms {
@@ -130,11 +131,12 @@ impl Uniforms {
         for (slot, shadow) in foot_shadows.iter_mut().zip(&frame.foot_shadows) {
             *slot = shadow.position.extend(shadow.radius).to_array();
         }
+        let shadow_size = frame.detail.shadow_side() as f32;
         let (shadow_proj, step, lift) = match &frame.shadows {
             Some(shadows) => (
                 shadow_projection(shadows, frame.light_dir),
-                1.0 / SHADOW_SIZE as f32,
-                shadows.radius * 5.0 / SHADOW_SIZE as f32,
+                1.0 / shadow_size,
+                shadows.radius * 5.0 / shadow_size,
             ),
             None => (Mat4::IDENTITY, 0.0, 0.0),
         };
@@ -157,6 +159,7 @@ impl Uniforms {
             horizon: [horizon.r, horizon.g, horizon.b, frame.sky.clouds],
             lamps,
             foot_shadows,
+            detail: [f32::from(u8::from(frame.detail.relief)), 0.0, 0.0, 0.0],
         }
     }
 }
@@ -276,6 +279,8 @@ pub(crate) struct WorldView {
     screen: ScreenTextures,
     shadow: ShadowMap,
     size: (u32, u32),
+    /// The size of `screen`, which is smaller when the detail is turned down.
+    drawn: (u32, u32),
 }
 
 struct ScreenTextures {
@@ -613,12 +618,12 @@ impl WorldRenderer {
             screen: ScreenTextures::new(device, &self.post, &self.air, size),
             shadow: ShadowMap::new(device, &self.shadow_layout, 1),
             size,
+            drawn: size,
         }
     }
 
     pub(crate) fn resize(
         &self,
-        device: &wgpu::Device,
         view: &mut WorldView,
         width: u32,
         height: u32,
@@ -626,7 +631,6 @@ impl WorldRenderer {
         let size = (width.max(1), height.max(1));
         let changed = size != view.size;
         if changed {
-            view.screen = ScreenTextures::new(device, &self.post, &self.air, size);
             view.size = size;
         }
         changed
@@ -672,6 +676,11 @@ impl WorldRenderer {
         frame: &Frame3D,
         target: &wgpu::TextureView,
     ) {
+        let drawn = frame.detail.scaled(view.size);
+        if view.drawn != drawn {
+            view.screen = ScreenTextures::new(device, &self.post, &self.air, drawn);
+            view.drawn = drawn;
+        }
         let aspect = view.size.0 as f32 / view.size.1 as f32;
 
         let mut instances: Vec<Instance> = frame
@@ -714,7 +723,7 @@ impl WorldRenderer {
             .write(device, queue, bytemuck::bytes_of(&uniforms));
 
         let shadow_size = if frame.shadows.is_some() {
-            SHADOW_SIZE
+            frame.detail.shadow_side()
         } else {
             1
         };
@@ -941,7 +950,20 @@ fn draw_raw(pass: &mut wgpu::RenderPass, view: &WorldView, parts: &[RawPart]) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Detail3D;
     use super::*;
+
+    #[test]
+    fn less_detail_draws_fewer_pixels_but_always_some() {
+        let at = |scale| {
+            let detail = Detail3D { scale, ..Default::default() };
+            [(1920, 1080), (1, 1)].map(|size| detail.scaled(size))
+        };
+        assert_eq!(at(1.0), [(1920, 1080), (1, 1)]);
+        assert_eq!(at(0.5), [(960, 540), (1, 1)]);
+        assert_eq!(at(0.0), at(0.25));
+        assert_eq!(at(9.0), at(1.0));
+    }
 
     #[test]
     fn the_shadow_map_covers_its_area_from_any_sun() {

@@ -100,7 +100,7 @@ pub use netcode::{
 pub use app::{run3d, run3d_with_scenes, Engine3D, Game3D};
 pub use renderer3d::{cube_mesh, floor_quad, wall_quad};
 pub use renderer3d::{
-    Camera3D, DrawCmd3D, FootShadow, Frame3D, Lamp3D, Look3D, Material3D, MeshId, Sky3D, Sprite3D, SpriteFacing, SpriteShape,
+    Camera3D, Detail3D, DrawCmd3D, FootShadow, Frame3D, Lamp3D, Look3D, Material3D, MeshId, Sky3D, Sprite3D, SpriteFacing, SpriteShape,
     SunShadows, Surface3D, Vertex3D, Viewmodel3D, MAX_FOOT_SHADOWS, MAX_LAMPS,
 };
 pub use scene::{BlockMeshes, BlockShape, EditorTransform3D, Scene3D, SceneNode3D, SceneOp3D, SceneWorld3D};

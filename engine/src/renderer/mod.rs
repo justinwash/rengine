@@ -1129,7 +1129,7 @@ impl Renderer {
         let (width, height) = target.frame.screen_size();
         let view = self.world_views[target.target_id]
             .get_or_insert_with(|| world.view(&self.device, 1, 1));
-        if world.resize(&self.device, view, width, height) {
+        if world.resize(view, width, height) {
             self.textures[target.texture.0] =
                 self.build_texture(width, height, None, true, "world_target_texture");
         }

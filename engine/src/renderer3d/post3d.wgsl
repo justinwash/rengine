@@ -79,7 +79,7 @@ const PIVOT: f32 = 0.22;
 
 @fragment
 fn fs_finish(in: Corner) -> @location(0) vec4<f32> {
-    let seen = textureLoad(picture, vec2<i32>(in.clip.xy), 0);
+    let seen = textureSampleLevel(picture, smooth_sampler, in.at, 0.0);
     var color = mix(seen.rgb, look.outline.rgb, edge(in.at));
     if look.bloom > 0.0 {
         color += textureSampleLevel(haze, smooth_sampler, in.at, 0.0).rgb * look.bloom;

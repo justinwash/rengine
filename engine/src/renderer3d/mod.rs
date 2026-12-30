@@ -183,6 +183,40 @@ impl Default for Look3D {
     }
 }
 
+/// How much work goes into a picture, for slower graphics cards.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Detail3D {
+    /// The world is drawn at this share of the window's width and height, from
+    /// 0.25 to 1, and stretched to fit. Canvases stay sharp.
+    pub scale: f32,
+    /// Pixels along each side of the sun's shadow map.
+    pub shadow_size: u32,
+    /// Materials catch the light on their grain, seams and dents.
+    pub relief: bool,
+}
+
+impl Default for Detail3D {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            shadow_size: 4096,
+            relief: true,
+        }
+    }
+}
+
+impl Detail3D {
+    pub(crate) fn scaled(&self, (width, height): (u32, u32)) -> (u32, u32) {
+        let scale = self.scale.clamp(0.25, 1.0);
+        let part = |side: u32| ((side as f32 * scale).round() as u32).max(1);
+        (part(width), part(height))
+    }
+
+    pub(crate) fn shadow_side(&self) -> u32 {
+        self.shadow_size.clamp(256, 4096)
+    }
+}
+
 /// What is behind everything. Without a horizon it is one flat color.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Sky3D {
@@ -216,6 +250,7 @@ pub struct Frame3D {
     pub lamps: Vec<Lamp3D>,
     pub foot_shadows: Vec<FootShadow>,
     pub look: Look3D,
+    pub detail: Detail3D,
     pub sky: Sky3D,
     pub sprites: Vec<Sprite3D>,
     /// Seconds, for water and anything else that moves by itself.
@@ -248,6 +283,7 @@ impl Frame3D {
             lamps: Vec::new(),
             foot_shadows: Vec::new(),
             look: Look3D::default(),
+            detail: Detail3D::default(),
             sky: Sky3D::default(),
             sprites: Vec::new(),
             time: 0.0,
@@ -615,7 +651,7 @@ impl Renderer3D {
             self.surface_config.height = height;
             self.surface.configure(&self.device, &self.surface_config);
             if self.offscreen.is_none() {
-                self.world.resize(&self.device, &mut self.view, width, height);
+                self.world.resize(&mut self.view, width, height);
             }
         }
     }
@@ -790,7 +826,7 @@ impl Renderer3D {
     }
 
     pub fn init_offscreen(&mut self, width: u32, height: u32, scale_mode: ScaleMode) {
-        self.world.resize(&self.device, &mut self.view, width, height);
+        self.world.resize(&mut self.view, width, height);
 
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen_target_3d"),
