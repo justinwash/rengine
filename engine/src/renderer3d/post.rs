@@ -2,6 +2,8 @@ use super::world::texture;
 use super::Look3D;
 
 pub(crate) const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// What FSR works on: a finished picture that fits the screen's range.
+const SEEN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const HAZE_LEVELS: usize = 6;
 
 #[repr(C)]
@@ -39,6 +41,18 @@ pub(crate) struct PostPipelines {
     shrink: wgpu::RenderPipeline,
     grow: wgpu::RenderPipeline,
     finish: wgpu::RenderPipeline,
+    finish_small: wgpu::RenderPipeline,
+    enlarge: wgpu::RenderPipeline,
+    sharpen: wgpu::RenderPipeline,
+}
+
+/// The finished picture on its way from the size it was drawn at to the size
+/// it is shown at.
+struct Enlarged {
+    small: wgpu::TextureView,
+    big: wgpu::TextureView,
+    from_small: wgpu::BindGroup,
+    from_big: wgpu::BindGroup,
 }
 
 pub(crate) struct PostTextures {
@@ -48,13 +62,14 @@ pub(crate) struct PostTextures {
     from_picture: wgpu::BindGroup,
     from_both: wgpu::BindGroup,
     from_haze: Vec<wgpu::BindGroup>,
+    enlarged: Option<Enlarged>,
 }
 
 impl PostPipelines {
     pub(crate) fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("post3d_shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("post3d.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("post3d.wgsl"), "\n", include_str!("fsr.wgsl")).into()),
         });
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -138,12 +153,16 @@ impl PostPipelines {
             shrink: pipeline("fs_shrink", HDR, wgpu::BlendState::REPLACE),
             grow: pipeline("fs_grow", HDR, added),
             finish: pipeline("fs_finish", target, wgpu::BlendState::REPLACE),
+            finish_small: pipeline("fs_finish", SEEN, wgpu::BlendState::REPLACE),
+            enlarge: pipeline("fs_easu", SEEN, wgpu::BlendState::REPLACE),
+            sharpen: pipeline("fs_rcas", target, wgpu::BlendState::REPLACE),
             layout,
             sampler,
         }
     }
 
-    pub(crate) fn textures(&self, device: &wgpu::Device, size: (u32, u32)) -> PostTextures {
+    /// `shown` is the size of the target, which `size` is enlarged to.
+    pub(crate) fn textures(&self, device: &wgpu::Device, size: (u32, u32), shown: (u32, u32)) -> PostTextures {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let picture = texture(device, "picture3d_texture", HDR, size, 1, usage);
         let haze: Vec<wgpu::TextureView> = (1..=HAZE_LEVELS)
@@ -175,7 +194,18 @@ impl PostPipelines {
                 entries: &entries,
             })
         };
+        let enlarged = (size != shown).then(|| {
+            let small = texture(device, "small3d_texture", SEEN, size, 1, usage);
+            let big = texture(device, "big3d_texture", SEEN, shown, 1, usage);
+            Enlarged {
+                from_small: group(&small, &picture),
+                from_big: group(&big, &picture),
+                small,
+                big,
+            }
+        });
         PostTextures {
+            enlarged,
             from_picture: group(&picture, &picture),
             from_both: group(&picture, &haze[0]),
             from_haze: haze.iter().map(|level| group(level, &picture)).collect(),
@@ -229,6 +259,13 @@ impl PostPipelines {
                 cover(&self.grow, from, &haze[level - 1], wgpu::LoadOp::Load);
             }
         }
-        cover(&self.finish, &textures.from_both, target, fresh);
+        match &textures.enlarged {
+            None => cover(&self.finish, &textures.from_both, target, fresh),
+            Some(enlarged) => {
+                cover(&self.finish_small, &textures.from_both, &enlarged.small, fresh);
+                cover(&self.enlarge, &enlarged.from_small, &enlarged.big, fresh);
+                cover(&self.sharpen, &enlarged.from_big, target, fresh);
+            }
+        }
     }
 }

@@ -187,7 +187,7 @@ impl Default for Look3D {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Detail3D {
     /// The world is drawn at this share of the window's width and height, from
-    /// 0.25 to 1, and stretched to fit. Canvases stay sharp.
+    /// 0.25 to 1, and enlarged with FSR 1. Canvases stay sharp.
     pub scale: f32,
     /// Pixels along each side of the sun's shadow map.
     pub shadow_size: u32,

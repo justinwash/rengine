@@ -279,8 +279,9 @@ pub(crate) struct WorldView {
     screen: ScreenTextures,
     shadow: ShadowMap,
     size: (u32, u32),
-    /// The size of `screen`, which is smaller when the detail is turned down.
-    drawn: (u32, u32),
+    /// The size of `screen`, which is smaller when the detail is turned down,
+    /// and the size it is enlarged to.
+    drawn: ((u32, u32), (u32, u32)),
 }
 
 struct ScreenTextures {
@@ -291,7 +292,7 @@ struct ScreenTextures {
 }
 
 impl ScreenTextures {
-    fn new(device: &wgpu::Device, post: &PostPipelines, air: &AirPipelines, size: (u32, u32)) -> Self {
+    fn new(device: &wgpu::Device, post: &PostPipelines, air: &AirPipelines, size: (u32, u32), shown: (u32, u32)) -> Self {
         let screen = |label, format| {
             let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             texture(device, label, format, size, SAMPLES, usage)
@@ -299,7 +300,7 @@ impl ScreenTextures {
         let depth = screen("depth_texture", wgpu::TextureFormat::Depth32Float);
         Self {
             air: air.textures(device, &depth, size),
-            post: post.textures(device, size),
+            post: post.textures(device, size, shown),
             color: screen("world_color_texture", HDR),
             depth,
         }
@@ -616,10 +617,10 @@ impl WorldRenderer {
                 INITIAL_INSTANCES * std::mem::size_of::<SpriteInstance>(),
                 wgpu::BufferUsages::VERTEX,
             ),
-            screen: ScreenTextures::new(device, &self.post, &self.air, size),
+            screen: ScreenTextures::new(device, &self.post, &self.air, size, size),
             shadow: ShadowMap::new(device, &self.shadow_layout, 1),
             size,
-            drawn: size,
+            drawn: (size, size),
         }
     }
 
@@ -677,9 +678,9 @@ impl WorldRenderer {
         frame: &Frame3D,
         target: &wgpu::TextureView,
     ) {
-        let drawn = frame.detail.scaled(view.size);
+        let drawn = (frame.detail.scaled(view.size), view.size);
         if view.drawn != drawn {
-            view.screen = ScreenTextures::new(device, &self.post, &self.air, drawn);
+            view.screen = ScreenTextures::new(device, &self.post, &self.air, drawn.0, drawn.1);
             view.drawn = drawn;
         }
         let aspect = view.size.0 as f32 / view.size.1 as f32;
