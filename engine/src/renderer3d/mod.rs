@@ -13,7 +13,7 @@ pub use mesh::{cube_mesh, floor_quad, wall_quad, MeshId, Vertex3D};
 
 use crate::app::ScaleMode;
 use crate::assets::Color;
-use crate::canvas::{self, Canvas};
+use crate::canvas::{self, Canvas, PixelGrid};
 use crate::renderer::{read_back_texture, CapturedFrame, TextureId};
 use crate::text::{self, FontAtlas};
 use glam::{Mat4, Quat, Vec3};
@@ -265,6 +265,7 @@ pub struct Frame3D {
     pub(crate) canvases: Vec<Canvas>,
     screen_size: (u32, u32),
     fonts: *const [FontAtlas],
+    pixel_grid: PixelGrid,
 }
 
 impl Frame3D {
@@ -295,11 +296,16 @@ impl Frame3D {
             canvases: Vec::new(),
             screen_size,
             fonts,
+            pixel_grid: PixelGrid::default(),
         }
     }
 
     pub fn screen_size(&self) -> (u32, u32) {
         self.screen_size
+    }
+
+    pub(crate) fn set_pixel_grid(&mut self, grid: PixelGrid) {
+        self.pixel_grid = grid;
     }
 
     pub fn replace_mesh(&mut self, mesh: MeshId, vertices: Vec<V3>, indices: Vec<u32>) {
@@ -346,9 +352,12 @@ impl Frame3D {
         assert!(!self.fonts.is_empty(), "Frame3D has no font");
         let ss = self.screen_size;
         let fonts = self.fonts;
+        let grid = self.pixel_grid;
         if index >= self.canvases.len() {
             self.canvases.resize_with(index + 1, || {
-                Canvas::with_fonts(ss, fonts.cast(), fonts)
+                let mut canvas = Canvas::with_fonts(ss, fonts.cast(), fonts);
+                canvas.set_pixel_grid(grid);
+                canvas
             });
         }
         &mut self.canvases[index]
@@ -820,6 +829,19 @@ impl Renderer3D {
             canvas_viewport,
             |texture_id| textures.get(texture_id).map(|texture| &texture.bind_group),
         );
+    }
+
+    /// Where a canvas `logical` pixels across lands on the window.
+    pub(crate) fn canvas_pixel_grid(&self, logical: (u32, u32)) -> PixelGrid {
+        let (w, h) = (self.surface_config.width, self.surface_config.height);
+        let (vx, vy, vw, vh) = match self.offscreen.as_ref() {
+            Some(ofs) => crate::renderer::blit_viewport(ofs.scale_mode.get(), ofs.width, ofs.height, w, h),
+            None => (0.0, 0.0, w as f32, h as f32),
+        };
+        PixelGrid {
+            ratio: (vw / logical.0.max(1) as f32, vh / logical.1.max(1) as f32),
+            origin: (vx, vy),
+        }
     }
 
     #[allow(dead_code)]

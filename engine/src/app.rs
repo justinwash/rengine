@@ -3424,6 +3424,7 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
                 .as_mut()
                 .and_then(|script| script.step(&mut engine.input, &nodes));
             let mut headless_frame = Frame3D::new(engine.game_size(), &engine.renderer.fonts[..]);
+            headless_frame.set_pixel_grid(engine.renderer.canvas_pixel_grid(engine.game_size()));
             game.update(&engine, &mut headless_frame);
             let last = game.should_exit() || play_script.as_ref().is_some_and(PlayScript::finished);
             let pictures = [shot.as_ref(), headless_capture_path.as_ref().filter(|_| last)];
@@ -3600,6 +3601,7 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
                         game.fixed_update(&engine);
                     }
                     let mut frame = Frame3D::new(engine.game_size(), &engine.renderer.fonts[..]);
+                    frame.set_pixel_grid(engine.renderer.canvas_pixel_grid(engine.game_size()));
                     game.update(&engine, &mut frame);
 
                     if game.should_exit() {
@@ -3745,6 +3747,7 @@ where
             }
 
             let mut headless_frame = Frame3D::new(engine.game_size(), &engine.renderer.fonts[..]);
+            headless_frame.set_pixel_grid(engine.renderer.canvas_pixel_grid(engine.game_size()));
             let op = if let Some(scene) = stack.last_mut() {
                 scene.update(&engine, &mut globals, &mut headless_frame)
             } else {
@@ -3909,6 +3912,7 @@ where
                     }
 
                     let mut frame = Frame3D::new(engine.game_size(), &engine.renderer.fonts[..]);
+                    frame.set_pixel_grid(engine.renderer.canvas_pixel_grid(engine.game_size()));
 
                     let op = if let Some(scene) = stack.last_mut() {
                         scene.update(&engine, &mut globals, &mut frame)
