@@ -1431,6 +1431,32 @@ impl Canvas {
         self.verts.extend_from_slice(&[v(0), v(1), v(2), v(0), v(2), v(3)]);
     }
 
+    /// A texture cut to any simple polygon. `rect` is where the whole picture
+    /// would lie, and only the part of it inside `points` is drawn. Both are in
+    /// canvas pixels.
+    pub fn image_polygon(
+        &mut self,
+        texture: TextureId,
+        points: &[(f32, f32)],
+        rect: (f32, f32, f32, f32),
+        uv_rect: [f32; 4],
+        color: Color,
+    ) {
+        let (x, y, w, h) = rect;
+        if points.len() < 3 || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        self.set_texture(DrawTexture::Texture(texture.0));
+        let [u0, v0, uw, vh] = uv_rect;
+        for (px, py) in triangulate(points).into_iter().flatten() {
+            self.verts.push(CanvasVertex {
+                position: screen_to_ndc(px, py, self.screen_size),
+                color: color.to_array(),
+                uv: [u0 + uw * (px - x) / w, v0 + vh * (1.0 - (py - y) / h)],
+            });
+        }
+    }
+
     /// Move every vertex drawn so far: each position (in normalised device
     /// coordinates) times `scale`, plus `offset`.
     ///

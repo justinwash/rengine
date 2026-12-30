@@ -776,17 +776,7 @@ fn draw_ui_kind_dyn(
             // concave outlines, and before this the only way to get one was to
             // hand-write its geometry in the host's Rust.
             let color = parse_srgb_color(get("ui_color").as_deref(), Color::WHITE);
-            let pts: Vec<(f32, f32)> = get("ui_points")
-                .unwrap_or_default()
-                .split_whitespace()
-                .filter_map(|pair| {
-                    let (px, py) = pair.split_once(',')?;
-                    Some((
-                        x + w * px.trim().parse::<f32>().ok()?,
-                        y + h * py.trim().parse::<f32>().ok()?,
-                    ))
-                })
-                .collect();
+            let pts = points_in(&get("ui_points").unwrap_or_default(), rect);
             canvas.polygon(&pts, color);
         }
         "image" => {
@@ -808,6 +798,13 @@ fn draw_ui_kind_dyn(
                 if let Some(slice) = image_slice(get) {
                     // A sliced image is a frame: it is not rotated.
                     draw_image_sliced(canvas, sprite, rect, color, slice, scale);
+                } else if let Some(points) = get("ui_points") {
+                    // The picture is cut to a shape, authored like a polygon's.
+                    // `ui_zoom` grows it about its middle inside that shape.
+                    let zoom = prop_f32("ui_zoom").unwrap_or(1.0).max(1.0);
+                    let (zw, zh) = (w * zoom, h * zoom);
+                    let whole = (x - (zw - w) * 0.5, y - (zh - h) * 0.5, zw, zh);
+                    canvas.image_polygon(sprite.texture, &points_in(&points, rect), whole, sprite.uv_rect, color);
                 } else if spin.abs() < f32::EPSILON {
                     canvas.image_region(sprite.texture, x, y, w, h, sprite.uv_rect, color);
                 } else {
@@ -1026,6 +1023,21 @@ fn draw_ui_kind_dyn(
     }
     draw(canvas);
     canvas.set_tracking(prev_tracking);
+}
+
+/// `ui_points` as canvas pixels: "x,y x,y ..." in the 0..1 box of `rect`. A pair
+/// that does not read as two numbers is left out.
+fn points_in(points: &str, (x, y, w, h): (f32, f32, f32, f32)) -> Vec<(f32, f32)> {
+    points
+        .split_whitespace()
+        .filter_map(|pair| {
+            let (px, py) = pair.split_once(',')?;
+            Some((
+                x + w * px.trim().parse::<f32>().ok()?,
+                y + h * py.trim().parse::<f32>().ok()?,
+            ))
+        })
+        .collect()
 }
 
 /// Whether a node draws, honouring `ui_visible_placeholder` when `ui_visible`
@@ -3900,6 +3912,37 @@ mod polygon_kind_tests {
             p
         };
         assert_eq!(positions(&authored), positions(&expected));
+    }
+
+    /// A picture cut to a shape stays inside it however far it is zoomed, and
+    /// the zoom shows less of the picture rather than stretching it.
+    #[test]
+    fn a_picture_can_be_cut_to_a_shape() {
+        let sprite = PrefabSprite2D {
+            texture: TextureId(0),
+            offset: Vec2::ZERO,
+            size: Vec2::ONE,
+            color: Color::WHITE,
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            flip_x: false,
+            flip_y: false,
+        };
+        let drawn = |zoom: &str| {
+            let get = getter(&[("ui", "image"), ("ui_points", "0,0 0.9,0 1,1 0.1,1"), ("ui_zoom", zoom)]);
+            let mut canvas = Canvas::for_test((400, 400));
+            draw_ui_kind(&mut canvas, (20.0, 10.0, 100.0, 50.0), Vec2::ONE, &get, Some(&sprite), false);
+            canvas.vertices().to_vec()
+        };
+        let (plain, zoomed) = (drawn("1"), drawn("2"));
+        assert_eq!(plain.len(), 6);
+        for (a, b) in plain.iter().zip(&zoomed) {
+            assert_eq!(a.position, b.position);
+            for i in 0..2 {
+                assert!((b.uv[i] - (0.5 + (a.uv[i] - 0.5) / 2.0)).abs() < 1e-4);
+            }
+        }
+        // The lower left corner of the shape shows the lower left of the picture.
+        assert!(plain.iter().any(|v| v.uv[0].abs() < 1e-4 && (v.uv[1] - 1.0).abs() < 1e-4));
     }
 
     /// A malformed list draws nothing rather than panicking — a half-typed
