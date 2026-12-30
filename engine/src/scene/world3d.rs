@@ -124,6 +124,10 @@ impl SceneNode3D {
             BlockShape::Box => self.number("bevel", self.size.abs().min_element() * 0.12),
             _ => 0.0,
         };
+        let bevel = match material {
+            Material3D::Water => self.number("flow", 0.0),
+            _ => bevel.clamp(0.0, WIDEST_BEVEL),
+        };
         let grain = match self.property("grain") {
             Some("x" | "X") => 0,
             Some("y" | "Y") => 1,
@@ -133,7 +137,7 @@ impl SceneNode3D {
         Surface3D {
             material,
             shine: self.number("shine", material.shine()),
-            bevel: bevel.clamp(0.0, WIDEST_BEVEL),
+            bevel,
             grain,
         }
     }

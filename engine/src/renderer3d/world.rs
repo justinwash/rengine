@@ -1,7 +1,7 @@
 use super::air::{self, AirPipelines, AirTextures, SpriteInstance};
 use super::mesh::{MeshId, Vertex3D as V3};
 use super::post::{PostPipelines, PostTextures, HDR};
-use super::{DrawCmd3D, Frame3D, Lamp3D, RawPart, SunShadows, Surface3D, MAX_FOOT_SHADOWS, MAX_LAMPS};
+use super::{DrawCmd3D, Frame3D, Lamp3D, Material3D, RawPart, SunShadows, Surface3D, MAX_FOOT_SHADOWS, MAX_LAMPS};
 use crate::assets::Color;
 use glam::{Mat4, Quat, Vec3};
 use std::sync::LazyLock;
@@ -55,6 +55,8 @@ impl Instance {
 struct Batch {
     mesh: usize,
     glow: f32,
+    /// All of it is water, whatever its mesh says.
+    water: bool,
     instances: std::ops::Range<u32>,
 }
 
@@ -168,10 +170,23 @@ struct GpuMesh {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
+    /// The water comes after this many indices.
+    solid_count: u32,
+}
+
+/// The same triangles with the water ones last, and where those start.
+fn water_last(vertices: &[V3], indices: &[u32]) -> (Vec<u32>, u32) {
+    let water = |triangle: &&[u32]| vertices[triangle[0] as usize].surface[0] == Material3D::Water as u32 as f32;
+    let (water, solid): (Vec<&[u32]>, Vec<&[u32]>) = indices.chunks(3).partition(water);
+    let mut sorted = solid.concat();
+    let start = sorted.len() as u32;
+    sorted.extend(water.concat());
+    (sorted, start)
 }
 
 impl GpuMesh {
     fn new(device: &wgpu::Device, vertices: &[V3], indices: &[u32]) -> Self {
+        let (indices, solid_count) = water_last(vertices, indices);
         let buffer = |label, contents: &[u8], usage| {
             use wgpu::util::DeviceExt;
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -188,10 +203,11 @@ impl GpuMesh {
             ),
             indices: buffer(
                 "mesh_indices_3d",
-                bytemuck::cast_slice(indices),
+                bytemuck::cast_slice(&indices),
                 wgpu::BufferUsages::INDEX,
             ),
             index_count: indices.len() as u32,
+            solid_count,
         }
     }
 }
@@ -384,6 +400,7 @@ type Later<T> = LazyLock<T, Box<dyn FnOnce() -> T + Send>>;
 
 pub(crate) struct WorldRenderer {
     pipeline: Later<wgpu::RenderPipeline>,
+    water_pipeline: Later<wgpu::RenderPipeline>,
     sky_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     camera_layout: wgpu::BindGroupLayout,
@@ -396,6 +413,7 @@ pub(crate) struct WorldRenderer {
 impl Drop for WorldRenderer {
     fn drop(&mut self) {
         LazyLock::force(&self.pipeline);
+        LazyLock::force(&self.water_pipeline);
     }
 }
 
@@ -454,11 +472,24 @@ impl WorldRenderer {
                 immediate_size: 0,
             });
 
-        let compiling = std::thread::spawn({
-            let (device, shader, layout) = (device.clone(), shader.clone(), pipeline_layout.clone());
-            move || {
+        let depth_layout = air::depth_layout(device, SAMPLES);
+        let water_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("water3d_pipeline_layout"),
+            bind_group_layouts: &[Some(&camera_layout), Some(&shadow_layout), Some(&depth_layout)],
+            immediate_size: 0,
+        });
+        // Water lets some of what is behind it through, and leaves its mark for
+        // the outline alone.
+        let see_through = wgpu::ColorTargetState {
+            format: HDR,
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::COLOR,
+        };
+        let compile = |label: &'static str, fragment: &'static str, layout: &wgpu::PipelineLayout, target: wgpu::ColorTargetState, solid: bool| {
+            let (device, shader, layout) = (device.clone(), shader.clone(), layout.clone());
+            let compiling = std::thread::spawn(move || {
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("mesh3d_pipeline"),
+                    label: Some(label),
                     layout: Some(&layout),
                     vertex: wgpu::VertexState {
                         module: &shader,
@@ -468,12 +499,8 @@ impl WorldRenderer {
                     },
                     fragment: Some(wgpu::FragmentState {
                         module: &shader,
-                        entry_point: Some("fs_main"),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: HDR,
-                            blend: Some(wgpu::BlendState::REPLACE),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
+                        entry_point: Some(fragment),
+                        targets: &[Some(target)],
                         compilation_options: Default::default(),
                     }),
                     primitive: wgpu::PrimitiveState {
@@ -487,7 +514,7 @@ impl WorldRenderer {
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: wgpu::TextureFormat::Depth32Float,
-                        depth_write_enabled: Some(true),
+                        depth_write_enabled: Some(solid),
                         depth_compare: Some(wgpu::CompareFunction::Less),
                         stencil: wgpu::StencilState::default(),
                         bias: wgpu::DepthBiasState::default(),
@@ -500,10 +527,17 @@ impl WorldRenderer {
                     multiview_mask: None,
                     cache: None,
                 })
-            }
-        });
-        let pipeline: Later<wgpu::RenderPipeline> =
-            LazyLock::new(Box::new(move || compiling.join().expect("compiling the mesh shader")));
+            });
+            let wait = move || compiling.join().expect("compiling the mesh shader");
+            Later::<wgpu::RenderPipeline>::new(Box::new(wait))
+        };
+        let opaque = wgpu::ColorTargetState {
+            format: HDR,
+            blend: Some(wgpu::BlendState::REPLACE),
+            write_mask: wgpu::ColorWrites::ALL,
+        };
+        let pipeline = compile("mesh3d_pipeline", "fs_main", &pipeline_layout, opaque, true);
+        let water_pipeline = compile("water3d_pipeline", "fs_water", &water_layout, see_through, false);
 
         let air = std::thread::spawn({
             let (device, camera_layout) = (device.clone(), camera_layout.clone());
@@ -575,6 +609,7 @@ impl WorldRenderer {
         Self {
             air: air.join().expect("compiling the air shaders"),
             pipeline,
+            water_pipeline,
             sky_pipeline,
             shadow_pipeline,
             camera_layout,
@@ -720,7 +755,8 @@ impl WorldRenderer {
         let all = sprites.len() as u32;
         view.sprites.write(device, queue, bytemuck::cast_slice(&sprites));
         let has_viewmodel = !viewmodel.is_empty() || all > in_world;
-        let has_air = frame.look.corners > 0.0 || in_world > 0;
+        let has_water = world.iter().any(|batch| !self.water(batch).is_empty());
+        let has_air = frame.look.corners > 0.0 || in_world > 0 || has_water;
 
         let uniforms = Uniforms::new(frame, frame.camera.view_projection(aspect));
         view.camera
@@ -738,7 +774,7 @@ impl WorldRenderer {
         if frame.shadows.is_some() {
             let mut pass = self.shadow_pass(encoder, view);
             draw_raw(&mut pass, view, &frame.raw_parts);
-            self.draw_batches(&mut pass, world.iter().filter(|batch| batch.glow < 1.0));
+            self.draw_batches(&mut pass, world.iter().filter(|batch| batch.glow < 1.0), Self::solid);
         }
 
         {
@@ -752,7 +788,7 @@ impl WorldRenderer {
                 !has_viewmodel && !has_air,
             );
             draw_raw(&mut pass, view, &frame.raw_parts);
-            self.draw_batches(&mut pass, world.iter());
+            self.draw_batches(&mut pass, world.iter(), Self::solid);
             if frame.sky.horizon.is_some() {
                 pass.set_pipeline(&self.sky_pipeline);
                 pass.draw(0..3, 0..1);
@@ -771,6 +807,13 @@ impl WorldRenderer {
             if frame.look.corners > 0.0 {
                 pass.set_pipeline(&self.air.darken);
                 pass.draw(0..3, 0..1);
+            }
+            if has_water {
+                pass.set_pipeline(&self.water_pipeline);
+                pass.set_bind_group(1, &view.shadow.bind_group, &[]);
+                pass.set_bind_group(2, &air.from_depth, &[]);
+                self.draw_batches(&mut pass, world.iter(), Self::water);
+                pass.set_bind_group(1, &air.from_both, &[]);
             }
             if in_world > 0 {
                 pass.set_pipeline(&self.air.sprites);
@@ -794,7 +837,7 @@ impl WorldRenderer {
                 Depth::New,
                 true,
             );
-            self.draw_batches(&mut pass, viewmodel.iter());
+            self.draw_batches(&mut pass, viewmodel.iter(), Self::all);
             if all > in_world {
                 pass.set_pipeline(&self.air.held_sprites);
                 pass.set_vertex_buffer(0, view.sprites.buffer.slice(..));
@@ -902,13 +945,15 @@ impl WorldRenderer {
                 [cmd.glow, cmd.rim],
                 cmd.surface,
             ));
+            let water = cmd.surface.material == Material3D::Water;
             match batches.last_mut() {
-                Some(last) if last.mesh == cmd.mesh.0 && last.glow == cmd.glow => {
+                Some(last) if last.mesh == cmd.mesh.0 && last.glow == cmd.glow && last.water == water => {
                     last.instances.end = at + 1
                 }
                 _ => batches.push(Batch {
                     mesh: cmd.mesh.0,
                     glow: cmd.glow,
+                    water,
                     instances: at..at + 1,
                 }),
             }
@@ -916,16 +961,32 @@ impl WorldRenderer {
         batches
     }
 
+    fn all(&self, batch: &Batch) -> std::ops::Range<u32> {
+        0..self.meshes[batch.mesh].index_count
+    }
+
+    fn solid(&self, batch: &Batch) -> std::ops::Range<u32> {
+        0..if batch.water { 0 } else { self.meshes[batch.mesh].solid_count }
+    }
+
+    fn water(&self, batch: &Batch) -> std::ops::Range<u32> {
+        self.solid(batch).end..self.meshes[batch.mesh].index_count
+    }
+
     fn draw_batches<'b>(
         &self,
         pass: &mut wgpu::RenderPass,
         batches: impl Iterator<Item = &'b Batch>,
+        part: impl Fn(&Self, &Batch) -> std::ops::Range<u32>,
     ) {
         for batch in batches {
-            let mesh = &self.meshes[batch.mesh];
+            let (mesh, indices) = (&self.meshes[batch.mesh], part(self, batch));
+            if indices.is_empty() {
+                continue;
+            }
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, batch.instances.clone());
+            pass.draw_indexed(indices, 0, batch.instances.clone());
         }
     }
 }
@@ -957,6 +1018,19 @@ fn draw_raw(pass: &mut wgpu::RenderPass, view: &WorldView, parts: &[RawPart]) {
 mod tests {
     use super::super::Detail3D;
     use super::*;
+
+    #[test]
+    fn water_is_drawn_after_the_rest_of_its_mesh() {
+        let corner = |material: Material3D| {
+            let mut vertex = V3::new([0.0; 3], [0.0, 1.0, 0.0], Color::WHITE);
+            vertex.surface[0] = material as u32 as f32;
+            vertex
+        };
+        let vertices = [[corner(Material3D::Water); 3], [corner(Material3D::Stone); 3]].concat();
+        let (sorted, start) = water_last(&vertices, &[0, 1, 2, 3, 4, 5]);
+        assert_eq!((sorted, start), (vec![3, 4, 5, 0, 1, 2], 3));
+        assert_eq!(water_last(&vertices, &[3, 4, 5]).1, 3);
+    }
 
     #[test]
     fn less_detail_draws_fewer_pixels_but_always_some() {

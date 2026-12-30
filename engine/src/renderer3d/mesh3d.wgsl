@@ -49,6 +49,8 @@ struct VertexOutput {
     @location(3)       glow:          vec2<f32>,
     @location(4) @interpolate(flat) surface: vec4<f32>,
     @location(5)       flat_at:       vec4<f32>,
+    // What the whole mesh is tinted, for light that isn't its own color.
+    @location(6) @interpolate(flat) tint: vec3<f32>,
 };
 
 fn placed(in: VertexInput) -> vec4<f32> {
@@ -91,6 +93,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.world_normal = normalize(normal + q.w * turn + cross(q.xyz, turn));
     out.color         = in.color * in.tint;
     out.world         = world.xyz;
+    out.tint          = in.tint.rgb;
     out.glow          = in.glow;
     out.surface       = in.surface;
     out.flat_at       = in.flat_at;
@@ -603,4 +606,80 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         lit = mix(lit, u.horizon.rgb, faded);
     }
     return vec4<f32>(lit, step(0.5, in.color.a));
+}
+
+@group(2) @binding(0) var world_depth: texture_depth_multisampled_2d;
+
+fn waves(at: vec2<f32>, pixel: f32) -> f32 {
+    let t = u.eye.w;
+    let swell = noise(at * vec2<f32>(0.9, 1.6) + vec2<f32>(0.0, t * 0.22)) + noise(at * vec2<f32>(1.7, 2.6) - vec2<f32>(t * 0.3, t * 0.25));
+    let ripple = noise(at * vec2<f32>(4.0, 7.0) + vec2<f32>(-t * 0.7, t * 0.5)) + noise(at * 9.0 - vec2<f32>(t * 0.5, t * 0.8));
+    return swell * 0.045 + ripple * 0.009 * seen(0.12, pixel);
+}
+
+// Thin wandering lines, bright where waves gather the sun.
+fn web(at: vec2<f32>) -> f32 {
+    let t = u.eye.w;
+    let a = noise(at * 1.9 + vec2<f32>(t * 0.3, -t * 0.34));
+    let b = noise(at * 1.9 + vec2<f32>(17.0 - t * 0.26, t * 0.36));
+    return smoothstep(0.86, 0.99, 1.0 - abs(a - b));
+}
+
+// Water you can see into. The bevel of its surface is how many meters it flows
+// per second, toward +X.
+@fragment
+fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
+    if in.world_normal.y < 0.5 {
+        discard;
+    }
+    let pixel = max(length(dpdx(in.world)), length(dpdy(in.world)));
+    // Laid along world axes, so nothing jumps between two pieces of it.
+    let flow = in.surface.z * u.eye.w;
+    let place = in.world.xz - vec2<f32>(flow, 0.0);
+    let apart = max(pixel, 0.03);
+    let here = waves(place, pixel);
+    let slope = vec2<f32>(waves(place + vec2<f32>(apart, 0.0), pixel) - here, waves(place + vec2<f32>(0.0, apart), pixel) - here) / apart;
+    let n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
+
+    let to_eye = normalize(u.eye.xyz - in.world);
+    let size = vec2<f32>(textureDimensions(world_depth));
+    let depth = textureLoad(world_depth, vec2<i32>(in.clip_position.xy), 0);
+    let clip = vec4<f32>(in.clip_position.xy / size * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), depth, 1.0);
+    let far = u.world_from_clip * clip;
+    let bed = far.xyz / far.w;
+    let through = distance(bed, in.world);
+
+    let lit_here = sunlit(in.world, vec3<f32>(0.0, 1.0, 0.0));
+    let sun = u.light_color.rgb * u.light_color.a * lit_here;
+    let light = sun * max(u.light_dir.y, 0.0) + u.ambient.rgb * u.ambient.a + lamplight(in.world, n, to_eye, 0.0).diffuse;
+
+    // The deeper you look into it, the more of its own color it has.
+    let murk = 1.0 - exp(-through * 0.62);
+    let body = in.color.rgb * light * 0.5;
+    // Light dancing on the bottom, and white water around whatever stands in it.
+    let dance = web(bed.xz - vec2<f32>(flow * 0.5, 0.0)) * exp(-through * 0.8) * smoothstep(0.05, 0.3, through);
+    let runs = step(0.001, in.surface.z);
+    let rough = noise(place * 6.0 + slope) * 0.6 + noise(place * 17.0) * 0.4;
+    let foam = smoothstep(0.35, 0.65, rough + (1.0 - smoothstep(0.0, 0.3, through)) * 0.62 - 0.32) * (1.0 - smoothstep(0.1, 0.34, through)) * runs;
+    let streak = smoothstep(0.62, 0.95, noise(place * vec2<f32>(0.5, 2.6) + 5.0)) * smoothstep(0.4, 0.75, noise(place * vec2<f32>(3.0, 11.0) + slope * 2.0)) * 0.24 * runs;
+
+    let edge = 1.0 - max(dot(n, to_eye), 0.0);
+    let mirror = 0.03 + 0.75 * pow(edge, 4.0);
+    var back = reflect(-to_eye, n);
+    back.y = abs(back.y);
+    let bank = u.ground.rgb * u.ambient.a * 0.6;
+    let seen_there = mix(bank, sky_toward(back), smoothstep(0.02, 0.45, back.y));
+    let glints = sun * highlight(n, u.light_dir.xyz, to_eye, 260.0) * 0.12;
+
+    let white = clamp(foam + streak, 0.0, 0.85);
+    var color = body * murk + in.tint * sun * dance * 0.16 * (1.0 - murk);
+    color = mix(color, in.tint * seen_there, mirror) + in.tint * glints;
+    var cover = 1.0 - (1.0 - murk) * (1.0 - mirror);
+    color = mix(color, in.tint * light * 0.85, white);
+    cover = mix(cover, 1.0, white);
+    if u.sky.w > 0.0 {
+        let faded = 1.0 - exp(-pow(distance(u.eye.xyz, in.world) / u.sky.w, 1.5));
+        color = mix(color, u.horizon.rgb * cover, faded);
+    }
+    return vec4<f32>(color, cover);
 }

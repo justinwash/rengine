@@ -151,6 +151,27 @@ pub(crate) fn instances(sprites: &[Sprite3D], parent: Mat4, eye: Vec3, turn: Qua
         .collect()
 }
 
+fn depth_entry(samples: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: samples > 1,
+        },
+        count: None,
+    }
+}
+
+/// How far away everything solid is.
+pub(crate) fn depth_layout(device: &wgpu::Device, samples: u32) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("air3d_depth_bgl"),
+        entries: &[depth_entry(samples)],
+    })
+}
+
 pub(crate) struct AirPipelines {
     depth_layout: wgpu::BindGroupLayout,
     both_layout: wgpu::BindGroupLayout,
@@ -162,7 +183,7 @@ pub(crate) struct AirPipelines {
 
 pub(crate) struct AirTextures {
     corners: wgpu::TextureView,
-    from_depth: wgpu::BindGroup,
+    pub from_depth: wgpu::BindGroup,
     pub from_both: wgpu::BindGroup,
 }
 
@@ -190,14 +211,7 @@ impl AirPipelines {
             ty,
             count: None,
         };
-        let depth = entry(
-            0,
-            wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Depth,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: samples > 1,
-            },
-        );
+        let depth = depth_entry(samples);
         let corners = entry(
             1,
             wgpu::BindingType::Texture {
@@ -212,7 +226,7 @@ impl AirPipelines {
                 entries,
             })
         };
-        let depth_layout = group("air3d_depth_bgl", &[depth]);
+        let depth_layout = depth_layout(device, samples);
         let both_layout = group("air3d_both_bgl", &[depth, corners]);
 
         const SPRITE: [wgpu::VertexAttribute; 4] =

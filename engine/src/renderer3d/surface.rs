@@ -120,7 +120,8 @@ impl Material3D {
 pub struct Surface3D {
     pub material: Material3D,
     pub shine: f32,
-    /// How wide the rounded edges are, in meters.
+    /// How wide the rounded edges are, in meters. For water, how many meters it
+    /// flows toward +X in a second.
     pub bevel: f32,
     pub grain: usize,
 }
