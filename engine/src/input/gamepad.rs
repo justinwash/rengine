@@ -1,4 +1,4 @@
-use gilrs::{Axis, Button, EventType, GamepadId, Gilrs};
+use gilrs::{Axis, Button, EventType, GamepadId, Gilrs, GilrsBuilder};
 use std::collections::HashMap;
 use winit::keyboard::KeyCode;
 
@@ -129,7 +129,11 @@ impl GamepadSystem {
 
     /// Like [`Self::new`], but a system that can't read gamepads is not fatal.
     pub fn try_new(mode: GamepadAssignMode) -> Option<Self> {
-        Gilrs::new()
+        // A trigger counts as pressed at a third of its travel, not three
+        // quarters, so it fires when you pull it.
+        GilrsBuilder::new()
+            .set_axis_to_btn(0.35, 0.25)
+            .build()
             .map_err(|error| log::warn!("no gamepad support: {error}"))
             .ok()
             .map(|gilrs| Self::over(gilrs, mode))
