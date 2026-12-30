@@ -2657,6 +2657,12 @@ mod frame_limiter_tests {
 
 const GPU_LOST: &str = "the graphics driver stopped responding, so the game had to close";
 
+fn gamepads_3d(config: &EngineConfig, headless: bool) -> Option<GamepadSystem> {
+    (!headless && !config.background)
+        .then(|| GamepadSystem::try_new(GamepadAssignMode::OnButtonPress))
+        .flatten()
+}
+
 pub struct Engine3D {
     window: Arc<Window>,
     pub(crate) renderer: Renderer3D,
@@ -2674,7 +2680,8 @@ pub struct Engine3D {
     reload_check: ReloadCheck,
     debug_ui: DebugUiState,
     actions: ActionMap,
-    no_gamepad: crate::input::GamepadState,
+    /// `None` without a window to play in, or where gamepads can't be read.
+    gamepads: Option<GamepadSystem>,
     rng: RefCell<Rng>,
 }
 
@@ -2695,6 +2702,16 @@ impl Engine3D {
     pub fn input(&self) -> &InputState {
         &self.input
     }
+    /// The pad being played on. It reads as untouched while the window is in
+    /// the background, so a game left open doesn't follow another one's pad.
+    pub fn gamepad(&self) -> &crate::input::GamepadState {
+        static UNTOUCHED: crate::input::GamepadState = crate::input::GamepadState::DEFAULT;
+        self.gamepads
+            .as_ref()
+            .filter(|_| self.window.has_focus())
+            .map_or(&UNTOUCHED, |pads| pads.player(pads.primary_index()))
+    }
+
     pub fn time(&self) -> &TimeState {
         &self.time
     }
@@ -2765,21 +2782,21 @@ impl Engine3D {
     }
 
     pub fn action_down(&self, action: &str) -> bool {
-        self.actions.is_down(action, &self.input, &self.no_gamepad)
+        self.actions.is_down(action, &self.input, self.gamepad())
     }
 
     pub fn action_pressed(&self, action: &str) -> bool {
         self.actions
-            .is_pressed(action, &self.input, &self.no_gamepad)
+            .is_pressed(action, &self.input, self.gamepad())
     }
 
     pub fn action_released(&self, action: &str) -> bool {
         self.actions
-            .is_released(action, &self.input, &self.no_gamepad)
+            .is_released(action, &self.input, self.gamepad())
     }
 
     pub fn axis(&self, name: &str) -> f32 {
-        self.actions.axis(name, &self.input, &self.no_gamepad)
+        self.actions.axis(name, &self.input, self.gamepad())
     }
 
     pub fn debug_logs(&self, limit: usize) -> Vec<crate::debug::DebugLogEntry> {
@@ -3369,7 +3386,7 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
         reload_check: ReloadCheck::default(),
         debug_ui: DebugUiState::new(config.show_debug_overlay).with_hotkeys(config.debug_hotkeys),
         actions: ActionMap::new(),
-        no_gamepad: crate::input::GamepadState::new(),
+        gamepads: gamepads_3d(&config, headless),
         rng: RefCell::new(Rng::from_time()),
     };
     engine.time.set_fixed_dt(fixed_dt);
@@ -3567,6 +3584,9 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
                     engine.time.tick();
                     engine.reload_assets_if_changed();
                     engine.audio.update(engine.time.dt());
+                    if let Some(pads) = &mut engine.gamepads {
+                        pads.update();
+                    }
                     drain_debug_commands_3d(&mut engine);
 
                     while engine.time.consume_fixed_step() {
@@ -3687,7 +3707,7 @@ where
         reload_check: ReloadCheck::default(),
         debug_ui: DebugUiState::new(config.show_debug_overlay).with_hotkeys(config.debug_hotkeys),
         actions: ActionMap::new(),
-        no_gamepad: crate::input::GamepadState::new(),
+        gamepads: gamepads_3d(&config, headless),
         rng: RefCell::new(Rng::from_time()),
     };
     engine.time.set_fixed_dt(fixed_dt);
@@ -3868,6 +3888,9 @@ where
                     engine.time.tick();
                     engine.reload_assets_if_changed();
                     engine.audio.update(engine.time.dt());
+                    if let Some(pads) = &mut engine.gamepads {
+                        pads.update();
+                    }
                     drain_debug_commands_3d(&mut engine);
 
                     while engine.time.consume_fixed_step() {

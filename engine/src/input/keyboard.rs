@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use winit::event::{ElementState, Ime};
 use winit::keyboard::KeyCode;
 
+#[derive(Clone)]
 pub struct InputState {
     keys_down: HashSet<KeyCode>,
     keys_pressed: HashSet<KeyCode>,

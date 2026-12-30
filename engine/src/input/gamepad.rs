@@ -80,6 +80,17 @@ impl GamepadState {
         self.id.is_some()
     }
 
+    /// A pad for tests: `down` buttons are held, and were pressed this frame
+    /// when `fresh`. The sticks are public fields.
+    pub fn for_test(down: &[Button], fresh: bool) -> Self {
+        Self {
+            id: Some(GamepadToken(0)),
+            buttons_down: down.to_vec(),
+            buttons_pressed: if fresh { down.to_vec() } else { Vec::new() },
+            ..Self::DEFAULT
+        }
+    }
+
     /// Whether any button went down this frame — the cheap test the input
     /// device-vote uses to tell "the pad is being used" from a resting pad.
     pub fn any_button_pressed(&self) -> bool {
@@ -113,7 +124,18 @@ const STALE_SLOT_EPOCHS: u64 = 600;
 
 impl GamepadSystem {
     pub fn new(mode: GamepadAssignMode) -> Self {
-        let gilrs = Gilrs::new().expect("Failed to initialise gilrs");
+        Self::over(Gilrs::new().expect("Failed to initialise gilrs"), mode)
+    }
+
+    /// Like [`Self::new`], but a system that can't read gamepads is not fatal.
+    pub fn try_new(mode: GamepadAssignMode) -> Option<Self> {
+        Gilrs::new()
+            .map_err(|error| log::warn!("no gamepad support: {error}"))
+            .ok()
+            .map(|gilrs| Self::over(gilrs, mode))
+    }
+
+    fn over(gilrs: Gilrs, mode: GamepadAssignMode) -> Self {
         let mut sys = Self {
             gilrs,
             slots: (0..MAX_PLAYERS).map(|_| GamepadState::new()).collect(),
