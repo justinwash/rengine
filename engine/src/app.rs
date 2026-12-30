@@ -2680,6 +2680,7 @@ pub struct Engine3D {
     render_resolution: Option<(u32, u32)>,
     mouse_captured: bool,
     max_fps: std::cell::Cell<Option<u32>>,
+    keep_gamepads: std::cell::Cell<bool>,
     hot_reload_enabled: bool,
     /// When the files were last checked for changes.
     reload_check: ReloadCheck,
@@ -2715,6 +2716,27 @@ impl Engine3D {
             .as_ref()
             .filter(|_| self.window.has_focus())
             .map_or(&UNTOUCHED, |pads| pads.player(pads.primary_index()))
+    }
+
+    /// One player's own pad, for players who share the game. They are numbered
+    /// from 0 in the order they were first used; see [`Self::keep_gamepads`].
+    pub fn gamepad_of(&self, player: usize) -> &crate::input::GamepadState {
+        static UNTOUCHED: crate::input::GamepadState = crate::input::GamepadState::DEFAULT;
+        self.gamepads
+            .as_ref()
+            .filter(|_| self.window.has_focus())
+            .map_or(&UNTOUCHED, |pads| pads.player_or_default(player))
+    }
+
+    /// Also true while the window is in the background.
+    pub fn has_gamepad(&self, player: usize) -> bool {
+        self.gamepads.as_ref().is_some_and(|pads| pads.player_or_default(player).is_connected())
+    }
+
+    /// While on, every pad keeps its number. Otherwise the one used last is the
+    /// first, which suits a single player who changes pads.
+    pub fn keep_gamepads(&self, keep: bool) {
+        self.keep_gamepads.set(keep);
     }
 
     pub fn time(&self) -> &TimeState {
@@ -3387,6 +3409,7 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
         render_resolution: render_res,
         mouse_captured: false,
         max_fps: std::cell::Cell::new(config.max_fps),
+        keep_gamepads: std::cell::Cell::new(false),
         hot_reload_enabled: config.hot_reload,
         reload_check: ReloadCheck::default(),
         debug_ui: DebugUiState::new(config.show_debug_overlay).with_hotkeys(config.debug_hotkeys),
@@ -3593,6 +3616,7 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
                     engine.reload_assets_if_changed();
                     engine.audio.update(engine.time.dt());
                     if let Some(pads) = &mut engine.gamepads {
+                        pads.keep_slots = engine.keep_gamepads.get();
                         pads.update();
                     }
                     drain_debug_commands_3d(&mut engine);
@@ -3712,6 +3736,7 @@ where
         render_resolution: render_res,
         mouse_captured: false,
         max_fps: std::cell::Cell::new(config.max_fps),
+        keep_gamepads: std::cell::Cell::new(false),
         hot_reload_enabled: config.hot_reload,
         reload_check: ReloadCheck::default(),
         debug_ui: DebugUiState::new(config.show_debug_overlay).with_hotkeys(config.debug_hotkeys),
@@ -3901,6 +3926,7 @@ where
                     engine.reload_assets_if_changed();
                     engine.audio.update(engine.time.dt());
                     if let Some(pads) = &mut engine.gamepads {
+                        pads.keep_slots = engine.keep_gamepads.get();
                         pads.update();
                     }
                     drain_debug_commands_3d(&mut engine);

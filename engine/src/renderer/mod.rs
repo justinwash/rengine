@@ -1147,6 +1147,7 @@ impl Renderer {
             view,
             &target.frame,
             &self.textures[target.texture.0].view,
+            None,
         );
     }
 

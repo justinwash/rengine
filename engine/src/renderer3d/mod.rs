@@ -266,6 +266,9 @@ pub struct Frame3D {
     screen_size: (u32, u32),
     fonts: *const [FontAtlas],
     pixel_grid: PixelGrid,
+    /// Where this one goes in the window, as shares of it.
+    part: [f32; 4],
+    parts: Vec<Frame3D>,
 }
 
 impl Frame3D {
@@ -297,7 +300,34 @@ impl Frame3D {
             screen_size,
             fonts,
             pixel_grid: PixelGrid::default(),
+            part: [0.0, 0.0, 1.0, 1.0],
+            parts: Vec::new(),
         }
+    }
+
+    /// Splits the window into parts that each draw a world and screens of their
+    /// own, for players who share it. A part is a left, top, width and height as
+    /// shares of the window. This frame then draws no world, only its screens,
+    /// which go over all the parts. A fixed render resolution is ignored.
+    pub fn split(&mut self, parts: &[[f32; 4]]) -> &mut [Frame3D] {
+        let window = {
+            let (grid, size) = (self.pixel_grid, self.screen_size);
+            (size.0 as f32 * grid.ratio.0, size.1 as f32 * grid.ratio.1)
+        };
+        let part = |part: &[f32; 4]| {
+            let [x, y, w, h] = pixels(*part, window);
+            let share = |pixels: f32, ratio: f32| ((pixels / ratio).round() as u32).max(1);
+            let size = (share(w, self.pixel_grid.ratio.0), share(h, self.pixel_grid.ratio.1));
+            let mut frame = Frame3D::new(size, self.fonts);
+            frame.pixel_grid = PixelGrid {
+                ratio: (w / size.0 as f32, h / size.1 as f32),
+                origin: (x, y),
+            };
+            frame.part = *part;
+            frame
+        };
+        self.parts = parts.iter().map(part).collect();
+        &mut self.parts
     }
 
     pub fn screen_size(&self) -> (u32, u32) {
@@ -364,6 +394,14 @@ impl Frame3D {
     }
 }
 
+/// A part of a window as whole pixels: left, top, width and height.
+fn pixels([x, y, w, h]: [f32; 4], (width, height): (f32, f32)) -> [f32; 4] {
+    let across = |share: f32| (share.clamp(0.0, 1.0) * width).round();
+    let down = |share: f32| (share.clamp(0.0, 1.0) * height).round();
+    let (left, top) = (across(x).min(width - 1.0), down(y).min(height - 1.0));
+    [left, top, (across(x + w) - left).max(1.0), (down(y + h) - top).max(1.0)]
+}
+
 struct GpuTexture {
     _texture: wgpu::Texture,
     _view: wgpu::TextureView,
@@ -388,6 +426,8 @@ pub(crate) struct Renderer3D {
     surface_config: wgpu::SurfaceConfiguration,
     world: WorldRenderer,
     view: WorldView,
+    /// One for each part of a split window.
+    part_views: Vec<WorldView>,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     textures: Vec<GpuTexture>,
     sampler: wgpu::Sampler,
@@ -477,6 +517,7 @@ impl Renderer3D {
             device_lost,
             world,
             view,
+            part_views: Vec::new(),
             texture_bind_group_layout: texture_bgl,
             textures: Vec::new(),
             sampler,
@@ -748,6 +789,12 @@ impl Renderer3D {
     ) {
         self.world
             .replace_meshes(&self.device, &mut frame.new_meshes);
+        if !frame.parts.is_empty() {
+            self.draw_parts(frame, output_view);
+            let whole = (0.0, 0.0, self.surface_config.width as f32, self.surface_config.height as f32);
+            self.draw_canvases(encoder, frame, output_view, whole);
+            return;
+        }
         let mesh_target = match self.offscreen {
             Some(ref ofs) => &ofs.view,
             None => output_view,
@@ -759,6 +806,7 @@ impl Renderer3D {
             &mut self.view,
             frame,
             mesh_target,
+            None,
         );
 
         if let Some(ref ofs) = self.offscreen {
@@ -791,13 +839,6 @@ impl Renderer3D {
             pass.draw(0..3, 0..1);
         }
 
-        let device = &self.device;
-        let canvas_pipeline = &self.canvas_pipeline;
-        let canvas_vb = &mut self.canvas_vb;
-        let canvas_vb_capacity = &mut self.canvas_vb_capacity;
-        let queue = &self.queue;
-        let fonts = &self.fonts;
-        let textures = &self.textures;
         let canvas_viewport = self
             .offscreen
             .as_ref()
@@ -810,23 +851,73 @@ impl Renderer3D {
                     self.surface_config.height,
                 )
             })
-            .or(Some((
+            .unwrap_or((
                 0.0,
                 0.0,
                 self.surface_config.width as f32,
                 self.surface_config.height as f32,
-            )));
+            ));
+        self.draw_canvases(encoder, frame, output_view, canvas_viewport);
+    }
+
+    /// Each part is sent off on its own, because they take turns with the buffer
+    /// the screens are drawn from.
+    fn draw_parts(&mut self, frame: &mut Frame3D, output_view: &wgpu::TextureView) {
+        let window = (self.surface_config.width as f32, self.surface_config.height as f32);
+        while self.part_views.len() < frame.parts.len() {
+            self.part_views.push(self.world.view(&self.device, 1, 1));
+        }
+        for (i, part) in frame.parts.iter_mut().enumerate() {
+            let label = Some("frame3d_part_encoder");
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label });
+            if i == 0 {
+                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("between_parts_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: output_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            }
+            self.world.replace_meshes(&self.device, &mut part.new_meshes);
+            let place = pixels(part.part, window);
+            let [x, y, w, h] = place;
+            let view = &mut self.part_views[i];
+            self.world.resize(view, w as u32, h as u32);
+            self.world.encode(&self.device, &self.queue, &mut encoder, view, part, output_view, Some(place));
+            self.draw_canvases(&mut encoder, part, output_view, (x, y, w, h));
+            self.queue.submit(std::iter::once(encoder.finish()));
+        }
+    }
+
+    fn draw_canvases(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &mut Frame3D,
+        output_view: &wgpu::TextureView,
+        viewport: (f32, f32, f32, f32),
+    ) {
+        let textures = &self.textures;
         canvas::render_pass(
-            device,
+            &self.device,
             encoder,
             output_view,
-            canvas_pipeline,
-            canvas_vb,
-            canvas_vb_capacity,
-            queue,
+            &self.canvas_pipeline,
+            &mut self.canvas_vb,
+            &mut self.canvas_vb_capacity,
+            &self.queue,
             &mut frame.canvases,
-            fonts,
-            canvas_viewport,
+            &self.fonts,
+            Some(viewport),
             |texture_id| textures.get(texture_id).map(|texture| &texture.bind_group),
         );
     }
@@ -992,6 +1083,20 @@ impl Drop for Renderer3D {
     fn drop(&mut self) {
         if !self.device_lost() {
             unsafe { ManuallyDrop::drop(&mut self.surface) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn halves_of_an_odd_window_fill_it_without_overlapping() {
+        for size in [(1281.0, 801.0), (1920.0, 1080.0), (3.0, 3.0)] {
+            let [top, low] = [[0.0, 0.0, 1.0, 0.5], [0.0, 0.5, 1.0, 0.5]].map(|part| pixels(part, size));
+            assert_eq!((top[1], top[1] + top[3], low[1] + low[3]), (0.0, low[1], size.1));
+            assert_eq!((top[2], low[2]), (size.0, size.0));
         }
     }
 }

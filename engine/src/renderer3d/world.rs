@@ -669,6 +669,8 @@ impl WorldRenderer {
         }
     }
 
+    /// `place` is the part of `target` to draw in, as pixels from its left and
+    /// top, then a width and height. It must be as big as `view`.
     pub(crate) fn encode(
         &self,
         device: &wgpu::Device,
@@ -677,6 +679,7 @@ impl WorldRenderer {
         view: &mut WorldView,
         frame: &Frame3D,
         target: &wgpu::TextureView,
+        place: Option<[f32; 4]>,
     ) {
         let drawn = (frame.detail.scaled(view.size), view.size);
         if view.drawn != drawn {
@@ -800,7 +803,7 @@ impl WorldRenderer {
         }
 
         self.post
-            .encode(queue, encoder, &view.screen.post, &frame.look, target);
+            .encode(queue, encoder, &view.screen.post, &frame.look, target, place);
     }
 
     fn pass<'e>(

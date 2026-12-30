@@ -120,7 +120,8 @@ fn fs_easu(in: Corner) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_rcas(in: Corner) -> @location(0) vec4<f32> {
-    let at = vec2<i32>(in.clip.xy);
+    // Not `in.clip`, which counts from the window's corner, not the picture's.
+    let at = vec2<i32>(in.at * vec2<f32>(textureDimensions(picture)));
     let b = fsr_load(at + vec2<i32>(0, -1));
     let d = fsr_load(at + vec2<i32>(-1, 0));
     let e = fsr_load(at);

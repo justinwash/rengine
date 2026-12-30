@@ -215,6 +215,8 @@ impl PostPipelines {
         }
     }
 
+    /// Draws over all of `target`, or only the pixels in `place`: left, top,
+    /// width and height.
     pub(crate) fn encode(
         &self,
         queue: &wgpu::Queue,
@@ -222,6 +224,7 @@ impl PostPipelines {
         textures: &PostTextures,
         look: &Look3D,
         target: &wgpu::TextureView,
+        place: Option<[f32; 4]>,
     ) {
         let settings = Settings::new(look);
         queue.write_buffer(&textures.settings, 0, bytemuck::bytes_of(&settings));
@@ -244,8 +247,13 @@ impl PostPipelines {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, from, &[]);
+            if let (true, Some([x, y, w, h])) = (std::ptr::eq(to, target), place) {
+                pass.set_viewport(x, y, w, h, 0.0, 1.0);
+            }
             pass.draw(0..3, 0..1);
         };
+        // The other parts of the target may be drawn already.
+        let last = if place.is_some() { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::BLACK) };
         let fresh = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
         let haze = &textures.haze;
         if settings.bloom > 0.0 {
@@ -260,11 +268,11 @@ impl PostPipelines {
             }
         }
         match &textures.enlarged {
-            None => cover(&self.finish, &textures.from_both, target, fresh),
+            None => cover(&self.finish, &textures.from_both, target, last),
             Some(enlarged) => {
                 cover(&self.finish_small, &textures.from_both, &enlarged.small, fresh);
                 cover(&self.enlarge, &enlarged.from_small, &enlarged.big, fresh);
-                cover(&self.sharpen, &enlarged.from_big, target, fresh);
+                cover(&self.sharpen, &enlarged.from_big, target, last);
             }
         }
     }

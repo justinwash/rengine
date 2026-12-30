@@ -111,15 +111,18 @@ pub struct GamepadSystem {
 
     /// Monotonic update ticks, used to spot pads that stopped producing input.
     epoch: u64,
+
+    /// Every pad keeps its slot, however long it is silent, for players who
+    /// share the game. A pad that comes back takes the first free slot.
+    pub(crate) keep_slots: bool,
 }
 
 /// A pad this silent (ticks at 60fps ≈ 10s) counts as abandoned for the
 /// purpose of slot assignment. A controller whose battery died while the link
 /// stayed up would otherwise hold the primary player slot hostage while a
 /// replacement pad waits on a later slot.
-/// ponytail: activity-based, so a genuine two-pad session with one player
-/// idle for >10s can see the idle pad re-homed to a later slot — fine for the
-/// single-player game; revisit with per-slot pairing if real 2P ever ships.
+/// Activity-based, so two people sharing a game need `keep_slots`, or an idle
+/// player's pad moves to a later slot.
 const STALE_SLOT_EPOCHS: u64 = 600;
 
 impl GamepadSystem {
@@ -147,6 +150,7 @@ impl GamepadSystem {
             unassigned: Vec::new(),
             assign_mode: mode,
             epoch: 0,
+            keep_slots: false,
         };
 
         let connected: Vec<GamepadId> = sys
@@ -390,8 +394,10 @@ its layout is missing from the gamecontrollerdb; named controls will not respond
         // every update (not just when a new pad assigns) means a dead pad's
         // slot opens up even when no new assignment is pending, and the
         // promotion below hands primary to whichever pad is used.
-        self.reclaim_stale_slots();
-        self.renormalize_slots();
+        if !self.keep_slots {
+            self.reclaim_stale_slots();
+            self.renormalize_slots();
+        }
 
         // Stick state is refreshed from the live gilrs value for every
         // assigned slot. The `id_to_slot` map is the source of the gilrs id
@@ -462,7 +468,9 @@ its layout is missing from the gamecontrollerdb; named controls will not respond
         // have died with the link still up, and the replacement must become
         // the primary (slot 0) rather than wait on a later slot the
         // single-player game never reads.
-        self.reclaim_stale_slots();
+        if !self.keep_slots {
+            self.reclaim_stale_slots();
+        }
 
         for (idx, slot) in self.slots.iter_mut().enumerate() {
             if slot.id.is_none() {
@@ -614,6 +622,7 @@ mod tests {
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
             epoch: 0,
+            keep_slots: false,
         };
         // Only the first slot matters; avoid poll (it needs real events).
         let mut input = InputState::new();
@@ -633,6 +642,7 @@ mod tests {
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
             epoch: 0,
+            keep_slots: false,
         };
         let mut input2 = InputState::new();
         idle.translate_to_keys(&mut input2);
@@ -661,6 +671,7 @@ mod tests {
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
             epoch: 10,
+            keep_slots: false,
         };
         sys.renormalize_slots();
         assert!(
@@ -701,6 +712,7 @@ mod tests {
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
             epoch: 60,
+            keep_slots: false,
         };
         sys.renormalize_slots();
         assert_eq!(
@@ -749,6 +761,7 @@ mod tests {
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
             epoch: 100,
+            keep_slots: false,
         };
         assert_eq!(
             sys.primary_index(),
@@ -777,6 +790,7 @@ mod tests {
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
             epoch: 0,
+            keep_slots: false,
         };
         assert_eq!(
             sys.primary_index(),
@@ -808,6 +822,7 @@ mod tests {
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
             epoch: 60,
+            keep_slots: false,
         };
         sys.renormalize_slots();
         assert_eq!(
@@ -841,6 +856,7 @@ mod tests {
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
             epoch: STALE_SLOT_EPOCHS + 10,
+            keep_slots: false,
         };
         sys.reclaim_stale_slots();
         assert!(
