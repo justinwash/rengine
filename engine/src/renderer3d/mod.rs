@@ -21,7 +21,6 @@ use mesh::Vertex3D as V3;
 pub(crate) use world::{WorldRenderer, WorldView};
 
 use std::cell::Cell;
-use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use winit::window::Window;
@@ -418,8 +417,21 @@ struct OffscreenTarget {
     scale_mode: Cell<ScaleMode>,
 }
 
+/// What was sent to the GPU, to send it again when the GPU is lost.
+#[derive(Default)]
+struct Sources {
+    meshes: Vec<(Vec<V3>, Vec<u32>)>,
+    textures: Vec<(u32, u32, Vec<u8>)>,
+    fonts: Vec<(Vec<u8>, text::FontRaster)>,
+}
+
 pub(crate) struct Renderer3D {
-    surface: ManuallyDrop<wgpu::Surface<'static>>,
+    window: Arc<Window>,
+    present_mode: wgpu::PresentMode,
+    prefer_dx12: bool,
+    sources: Sources,
+    lose_after: Option<u32>,
+    surface: Option<wgpu::Surface<'static>>,
     device_lost: Arc<AtomicBool>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -451,7 +463,7 @@ impl Renderer3D {
         let size = window.inner_size();
         let (surface, device, queue, surface_config, surface_format) =
             crate::renderer::init_device(
-                window,
+                window.clone(),
                 present_mode,
                 size.width,
                 size.height,
@@ -510,7 +522,12 @@ impl Renderer3D {
         let font_atlas = text::font_atlas(&device, &queue, &font_bgl);
 
         let mut renderer = Self {
-            surface: ManuallyDrop::new(surface),
+            window,
+            present_mode,
+            prefer_dx12,
+            sources: Sources::default(),
+            lose_after: None,
+            surface: Some(surface),
             device,
             queue,
             surface_config,
@@ -531,7 +548,60 @@ impl Renderer3D {
         };
 
         renderer.white_texture = renderer.create_texture(1, 1, &[255, 255, 255, 255]);
-        return Ok(renderer);
+        Ok(renderer)
+    }
+
+    /// Starts over on a new device with everything under the ids it had.
+    pub fn rebuild(&mut self) -> Result<(), String> {
+        self.let_go_of_window();
+        let mut fresh = pollster::block_on(Self::new(
+            self.window.clone(),
+            self.present_mode,
+            self.prefer_dx12,
+        ))?;
+        let sources = std::mem::take(&mut self.sources);
+        fresh.textures.clear();
+        for (width, height, pixels) in sources.textures {
+            fresh.keep_texture(width, height, pixels);
+        }
+        for (bytes, raster) in &sources.fonts {
+            fresh.load_font_with(bytes, *raster);
+        }
+        for (vertices, indices) in sources.meshes {
+            fresh.create_mesh(vertices, indices);
+        }
+        if let Some(ofs) = &self.offscreen {
+            fresh.init_offscreen(ofs.width, ofs.height, ofs.scale_mode.get());
+        }
+        *self = fresh;
+        Ok(())
+    }
+
+    /// A window takes only one surface at a time. Drivers may fail in any way
+    /// once the device is gone, and there is nothing left to clean up then.
+    fn let_go_of_window(&mut self) {
+        let surface = self.surface.take();
+        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(surface)));
+        if dropped.is_err() {
+            log::error!("the lost surface could not be released");
+        }
+    }
+
+    /// Test aid: takes the device away after so many frames.
+    pub(crate) fn lose_after(&mut self, frames: Option<u32>) {
+        self.lose_after = frames;
+    }
+
+    pub(crate) fn count_down(&mut self) {
+        match &mut self.lose_after {
+            Some(0) => {
+                self.lose_after = None;
+                self.device.destroy();
+                self.device_lost.store(true, Ordering::Relaxed);
+            }
+            Some(left) => *left -= 1,
+            None => {}
+        }
     }
 
     pub(crate) fn load_font(&mut self, font_bytes: &[u8]) -> text::FontId {
@@ -553,77 +623,25 @@ impl Renderer3D {
             raster,
         );
         self.fonts.push(atlas);
+        self.sources.fonts.push((font_bytes.to_vec(), raster));
         id
     }
 
     pub fn create_texture(&mut self, width: u32, height: u32, pixels: &[u8]) -> TextureId {
-        assert_eq!(
-            pixels.len(),
-            (width * height * 4) as usize,
-            "pixel data length must match width × height × 4"
-        );
+        self.keep_texture(width, height, pixels.to_vec())
+    }
 
-        let size = wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        };
-
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            texture_binding_view_dimension: None,
-            label: Some("canvas_texture_3d"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * width),
-                rows_per_image: Some(height),
-            },
-            size,
-        );
-
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("texture_bg_3d"),
-            layout: &self.texture_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-
-        let id = TextureId(self.textures.len());
-        self.textures.push(GpuTexture {
-            _texture: texture,
-            _view: view,
-            bind_group,
-        });
+    fn keep_texture(&mut self, width: u32, height: u32, pixels: Vec<u8>) -> TextureId {
+        let id = TextureId(self.sources.textures.len());
+        if !self.device_lost() {
+            let texture = self.upload_texture(width, height, &pixels);
+            self.textures.push(texture);
+        }
+        self.sources.textures.push((width, height, pixels));
         id
     }
 
-    pub fn replace_texture(&mut self, id: TextureId, width: u32, height: u32, pixels: &[u8]) {
+    fn upload_texture(&self, width: u32, height: u32, pixels: &[u8]) -> GpuTexture {
         assert_eq!(
             pixels.len(),
             (width * height * 4) as usize,
@@ -681,27 +699,53 @@ impl Renderer3D {
             ],
         });
 
-        self.textures[id.0] = GpuTexture {
+        GpuTexture {
             _texture: texture,
             _view: view,
             bind_group,
-        };
+        }
+    }
+
+    pub fn replace_texture(&mut self, id: TextureId, width: u32, height: u32, pixels: &[u8]) {
+        if !self.device_lost() {
+            self.textures[id.0] = self.upload_texture(width, height, pixels);
+        }
+        self.sources.textures[id.0] = (width, height, pixels.to_vec());
     }
 
     pub fn create_mesh(&mut self, vertices: Vec<V3>, indices: Vec<u32>) -> MeshId {
-        self.world.create_mesh(&self.device, &vertices, &indices)
+        let id = MeshId(self.sources.meshes.len());
+        if !self.device_lost() {
+            self.world.create_mesh(&self.device, &vertices, &indices);
+        }
+        self.sources.meshes.push((vertices, indices));
+        id
     }
 
     pub fn replace_mesh(&mut self, id: MeshId, vertices: Vec<V3>, indices: Vec<u32>) {
-        self.world
-            .replace_mesh(&self.device, id, &vertices, &indices);
+        if !self.device_lost() {
+            self.world
+                .replace_mesh(&self.device, id, &vertices, &indices);
+        }
+        self.sources.meshes[id.0] = (vertices, indices);
+    }
+
+    fn take_meshes(&mut self, new_meshes: &mut Vec<(MeshId, Vec<V3>, Vec<u32>)>) {
+        for (id, vertices, indices) in new_meshes.drain(..) {
+            self.replace_mesh(id, vertices, indices);
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
+        if self.device_lost() {
+            return;
+        }
         if width > 0 && height > 0 {
             self.surface_config.width = width;
             self.surface_config.height = height;
-            self.surface.configure(&self.device, &self.surface_config);
+            if let Some(surface) = &self.surface {
+                surface.configure(&self.device, &self.surface_config);
+            }
             if self.offscreen.is_none() {
                 self.world.resize(&mut self.view, width, height);
             }
@@ -713,14 +757,20 @@ impl Renderer3D {
     }
 
     pub fn render_frame(&mut self, frame: &mut Frame3D) {
+        self.count_down();
+        self.take_meshes(&mut frame.new_meshes);
+        for part in &mut frame.parts {
+            self.take_meshes(&mut part.new_meshes);
+        }
         if self.device_lost() {
             return;
         }
-        let output = match self.surface.get_current_texture() {
+        let Some(surface) = &self.surface else { return };
+        let output = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.surface_config);
+                surface.configure(&self.device, &self.surface_config);
                 return;
             }
             wgpu::CurrentSurfaceTexture::Occluded => return,
@@ -787,8 +837,7 @@ impl Renderer3D {
         frame: &mut Frame3D,
         output_view: &wgpu::TextureView,
     ) {
-        self.world
-            .replace_meshes(&self.device, &mut frame.new_meshes);
+        self.take_meshes(&mut frame.new_meshes);
         if !frame.parts.is_empty() {
             self.draw_parts(frame, output_view);
             let whole = (0.0, 0.0, self.surface_config.width as f32, self.surface_config.height as f32);
@@ -888,7 +937,7 @@ impl Renderer3D {
                     multiview_mask: None,
                 });
             }
-            self.world.replace_meshes(&self.device, &mut part.new_meshes);
+            self.take_meshes(&mut part.new_meshes);
             let place = pixels(part.part, window);
             let [x, y, w, h] = place;
             let view = &mut self.part_views[i];
@@ -1081,9 +1130,7 @@ impl Renderer3D {
 
 impl Drop for Renderer3D {
     fn drop(&mut self) {
-        if !self.device_lost() {
-            unsafe { ManuallyDrop::drop(&mut self.surface) };
-        }
+        self.let_go_of_window();
     }
 }
 

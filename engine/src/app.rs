@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use winit::window::Window;
 
 use serde::de::DeserializeOwned;
@@ -2660,6 +2661,60 @@ mod frame_limiter_tests {
 }
 
 /// The error the 3D loops end with when the graphics card is gone.
+/// Gets a lost GPU back while the game keeps running.
+struct Recovery {
+    /// Since when nothing is drawn, and when it was last tried.
+    lost: Option<(Instant, Instant)>,
+    recovered: Vec<Instant>,
+}
+
+impl Recovery {
+    const TRY_AGAIN: Duration = Duration::from_millis(500);
+    const GIVE_UP: Duration = Duration::from_secs(20);
+    /// A driver that fails this often in a minute won't get better.
+    const MOST: usize = 3;
+
+    fn new(renderer: &mut Renderer3D) -> Self {
+        let frames = std::env::var("RENGINE_LOSE_GPU").ok();
+        renderer.lose_after(frames.and_then(|frames| frames.parse().ok()));
+        Self { lost: None, recovered: Vec::new() }
+    }
+
+    fn worn_out(&mut self, now: Instant) -> bool {
+        self.recovered.retain(|at| now - *at < Duration::from_secs(60));
+        self.recovered.len() >= Self::MOST
+    }
+
+    /// Call after every frame. False when there is no point in going on.
+    fn keep_drawing(&mut self, renderer: &mut Renderer3D) -> bool {
+        if !renderer.device_lost() {
+            return true;
+        }
+        let now = Instant::now();
+        let first = self.lost.is_none();
+        if first && self.worn_out(now) {
+            return false;
+        }
+        let (since, tried) = self.lost.get_or_insert((now, now));
+        if !first && now - *tried < Self::TRY_AGAIN {
+            return true;
+        }
+        match renderer.rebuild() {
+            Ok(()) => {
+                log::warn!("GPU back after {:.1} s", since.elapsed().as_secs_f32());
+                self.lost = None;
+                self.recovered.push(Instant::now());
+                true
+            }
+            Err(error) => {
+                log::error!("GPU not back yet: {error}");
+                *tried = Instant::now();
+                since.elapsed() < Self::GIVE_UP
+            }
+        }
+    }
+}
+
 pub const GPU_LOST: &str = "the graphics driver stopped responding, so the game had to close";
 
 fn gamepads_3d(config: &EngineConfig, headless: bool) -> Option<GamepadSystem> {
@@ -3393,6 +3448,8 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
     let mut limiter = FrameLimiter::new(config.max_fps);
     let gpu_lost = std::rc::Rc::new(std::cell::Cell::new(false));
     let gpu_lost_in_loop = gpu_lost.clone();
+    let mut renderer = renderer;
+    let mut recovery = Recovery::new(&mut renderer);
 
     let mut engine = Engine3D {
         window: window.clone(),
@@ -3446,6 +3503,11 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
             let shot = play_script
                 .as_mut()
                 .and_then(|script| script.step(&mut engine.input, &nodes));
+            engine.renderer.count_down();
+            if engine.renderer.device_lost() {
+                engine.renderer.rebuild()?;
+                log::warn!("GPU back");
+            }
             let mut headless_frame = Frame3D::new(engine.game_size(), &engine.renderer.fonts[..]);
             headless_frame.set_pixel_grid(engine.renderer.canvas_pixel_grid(engine.game_size()));
             game.update(&engine, &mut headless_frame);
@@ -3637,7 +3699,7 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
 
                     push_builtin_3d_overlays(&mut frame, &engine, show_fps);
                     engine.renderer.render_frame(&mut frame);
-                    if engine.renderer.device_lost() {
+                    if !recovery.keep_drawing(&mut engine.renderer) {
                         gpu_lost_in_loop.set(true);
                         target.exit();
                         return;
@@ -3723,6 +3785,8 @@ where
     let mut limiter = FrameLimiter::new(config.max_fps);
     let gpu_lost = std::rc::Rc::new(std::cell::Cell::new(false));
     let gpu_lost_in_loop = gpu_lost.clone();
+    let mut renderer = renderer;
+    let mut recovery = Recovery::new(&mut renderer);
 
     let mut engine = Engine3D {
         window: window.clone(),
@@ -3960,7 +4024,7 @@ where
 
                     push_builtin_3d_overlays(&mut frame, &engine, show_fps);
                     engine.renderer.render_frame(&mut frame);
-                    if engine.renderer.device_lost() {
+                    if !recovery.keep_drawing(&mut engine.renderer) {
                         gpu_lost_in_loop.set(true);
                         target.exit();
                         return;

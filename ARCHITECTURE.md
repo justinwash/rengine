@@ -245,7 +245,7 @@ pub struct EngineConfig {
 
 Default: 800×600, no vsync, not headless, hot reload on, FPS shown, debug overlay hidden, debug log capacity 4096, fixed_dt 1/60, gamepad assign on button press.
 
-For testing, `WGPU_BACKEND`, `RENGINE_PRESENT_MODE` (`fifo`, `mailbox`, `immediate`) and `RENGINE_FRAME_LATENCY` override what the game asked for.
+For testing, `WGPU_BACKEND`, `RENGINE_PRESENT_MODE` (`fifo`, `mailbox`, `immediate`) and `RENGINE_FRAME_LATENCY` override what the game asked for. `RENGINE_LOSE_GPU=300` takes the GPU away after 300 frames of a 3D game, which then has to come back with everything it had.
 
 The `headless` flag is critical for testing:
 
