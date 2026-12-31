@@ -1,5 +1,7 @@
+use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Envelope, Repeat, Replay, Ticks};
 use gilrs::{Axis, Button, EventType, GamepadId, Gilrs, GilrsBuilder};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use winit::keyboard::KeyCode;
 
 use super::keyboard::InputState;
@@ -115,6 +117,42 @@ pub struct GamepadSystem {
     /// Every pad keeps its slot, however long it is silent, for players who
     /// share the game. A pad that comes back takes the first free slot.
     pub(crate) keep_slots: bool,
+
+    /// Shakes still going, with the time each one ends. Dropping one stops it.
+    shakes: Vec<(Effect, Instant)>,
+}
+
+/// A short shake of a controller. Several at once add up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rumble {
+    /// The heavy, slow motor, 0 to 1.
+    pub strong: f32,
+    /// The light, fast motor, 0 to 1.
+    pub weak: f32,
+    /// It fades out over the second half.
+    pub seconds: f32,
+}
+
+impl Rumble {
+    /// What the library is asked to play, or nothing for a shake too small to feel.
+    fn effects(self) -> Option<[BaseEffect; 2]> {
+        let size = |share: f32| if share.is_finite() { (share.clamp(0.0, 1.0) * 65535.0) as u16 } else { 0 };
+        let (strong, weak) = (size(self.strong), size(self.weak));
+        if (strong, weak) == (0, 0) || self.seconds.is_nan() || self.seconds <= 0.0 {
+            return None;
+        }
+        // Shorter than two of the library's steps may never reach the motors.
+        let ms = (self.seconds.min(5.0) * 1000.0).max(100.0) as u32;
+        let of = |kind| BaseEffect {
+            kind,
+            scheduling: Replay { play_for: Ticks::from_ms(ms), ..Replay::default() },
+            envelope: Envelope { fade_length: Ticks::from_ms(ms / 2), ..Envelope::default() },
+        };
+        Some([
+            of(BaseEffectType::Strong { magnitude: strong }),
+            of(BaseEffectType::Weak { magnitude: weak }),
+        ])
+    }
 }
 
 /// A pad this silent (ticks at 60fps ≈ 10s) counts as abandoned for the
@@ -151,6 +189,7 @@ impl GamepadSystem {
             assign_mode: mode,
             epoch: 0,
             keep_slots: false,
+            shakes: Vec::new(),
         };
 
         let connected: Vec<GamepadId> = sys
@@ -443,6 +482,33 @@ its layout is missing from the gamecontrollerdb; named controls will not respond
         }
     }
 
+    /// Shakes the pad in this slot. Pads without motors ignore it.
+    pub(crate) fn rumble(&mut self, slot: usize, rumble: Rumble) {
+        let now = Instant::now();
+        self.shakes.retain(|(_, ends)| *ends > now);
+        let id = self.id_to_slot.iter().find(|(_, at)| **at == slot).map(|(id, _)| *id);
+        let Some((id, effects)) = id.zip(rumble.effects()) else {
+            return;
+        };
+        if !self.gilrs.connected_gamepad(id).is_some_and(|pad| pad.is_ff_supported()) {
+            return;
+        }
+        let length = effects[0].scheduling.play_for;
+        let mut builder = EffectBuilder::new();
+        for effect in effects {
+            builder.add_effect(effect);
+        }
+        let played = builder.repeat(Repeat::For(length)).gamepads(&[id]).finish(&mut self.gilrs).and_then(|effect| {
+            effect.play()?;
+            Ok(effect)
+        });
+        match played {
+            // A little longer than asked, so its last step still counts.
+            Ok(effect) => self.shakes.push((effect, now + Duration::from_secs_f32(rumble.seconds.clamp(0.1, 5.0) + 0.1))),
+            Err(error) => log::warn!("the controller did not rumble: {error}"),
+        }
+    }
+
     fn track_gamepad(&mut self, id: GamepadId) {
         if self.id_to_slot.contains_key(&id) || self.unassigned.contains(&id) {
             return;
@@ -605,6 +671,19 @@ mod tests {
     use super::*;
     use winit::keyboard::KeyCode;
 
+    #[test]
+    fn a_shake_keeps_to_what_a_motor_can_do() {
+        let shake = |strong, weak, seconds| Rumble { strong, weak, seconds }.effects();
+        assert!(shake(0.0, 0.0, 1.0).is_none(), "nothing to feel");
+        assert!(shake(1.0, 1.0, 0.0).is_none(), "no time to feel it");
+        assert!(shake(f32::NAN, 0.0, 1.0).is_none());
+        assert!(shake(1.0, 0.0, f32::NAN).is_none());
+        let [strong, weak] = shake(7.0, 0.5, 0.01).unwrap();
+        assert_eq!(strong.kind, BaseEffectType::Strong { magnitude: u16::MAX });
+        assert_eq!(weak.kind, BaseEffectType::Weak { magnitude: 32767 });
+        assert_eq!(strong.scheduling.play_for, Ticks::from_ms(100));
+    }
+
     /// A with a connected pad pushes the universal keys the game keys off
     /// (Enter/Esc/Space), so every existing keyboard read works on the pad.
     #[test]
@@ -623,6 +702,7 @@ mod tests {
             assign_mode: GamepadAssignMode::default(),
             epoch: 0,
             keep_slots: false,
+            shakes: Vec::new(),
         };
         // Only the first slot matters; avoid poll (it needs real events).
         let mut input = InputState::new();
@@ -643,6 +723,7 @@ mod tests {
             assign_mode: GamepadAssignMode::default(),
             epoch: 0,
             keep_slots: false,
+            shakes: Vec::new(),
         };
         let mut input2 = InputState::new();
         idle.translate_to_keys(&mut input2);
@@ -672,6 +753,7 @@ mod tests {
             assign_mode: GamepadAssignMode::default(),
             epoch: 10,
             keep_slots: false,
+            shakes: Vec::new(),
         };
         sys.renormalize_slots();
         assert!(
@@ -713,6 +795,7 @@ mod tests {
             assign_mode: GamepadAssignMode::default(),
             epoch: 60,
             keep_slots: false,
+            shakes: Vec::new(),
         };
         sys.renormalize_slots();
         assert_eq!(
@@ -762,6 +845,7 @@ mod tests {
             assign_mode: GamepadAssignMode::default(),
             epoch: 100,
             keep_slots: false,
+            shakes: Vec::new(),
         };
         assert_eq!(
             sys.primary_index(),
@@ -791,6 +875,7 @@ mod tests {
             assign_mode: GamepadAssignMode::default(),
             epoch: 0,
             keep_slots: false,
+            shakes: Vec::new(),
         };
         assert_eq!(
             sys.primary_index(),
@@ -823,6 +908,7 @@ mod tests {
             assign_mode: GamepadAssignMode::default(),
             epoch: 60,
             keep_slots: false,
+            shakes: Vec::new(),
         };
         sys.renormalize_slots();
         assert_eq!(
@@ -857,6 +943,7 @@ mod tests {
             assign_mode: GamepadAssignMode::default(),
             epoch: STALE_SLOT_EPOCHS + 10,
             keep_slots: false,
+            shakes: Vec::new(),
         };
         sys.reclaim_stale_slots();
         assert!(

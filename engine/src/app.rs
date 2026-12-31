@@ -2736,6 +2736,8 @@ pub struct Engine3D {
     mouse_captured: bool,
     max_fps: std::cell::Cell<Option<u32>>,
     keep_gamepads: std::cell::Cell<bool>,
+    /// Asked for in this picture: the player, or `None` for whichever pad was used last.
+    rumbles: std::cell::RefCell<Vec<(Option<usize>, crate::input::Rumble)>>,
     hot_reload_enabled: bool,
     /// When the files were last checked for changes.
     reload_check: ReloadCheck,
@@ -2792,6 +2794,14 @@ impl Engine3D {
     /// first, which suits a single player who changes pads.
     pub fn keep_gamepads(&self, keep: bool) {
         self.keep_gamepads.set(keep);
+    }
+
+    /// Shakes a player's own pad, or the one used last for `None`. It does
+    /// nothing without a pad, and while the window is in the background.
+    pub fn rumble(&self, player: Option<usize>, rumble: crate::input::Rumble) {
+        if self.gamepads.is_some() && self.window.has_focus() {
+            self.rumbles.borrow_mut().push((player, rumble));
+        }
     }
 
     pub fn time(&self) -> &TimeState {
@@ -3467,6 +3477,7 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
         mouse_captured: false,
         max_fps: std::cell::Cell::new(config.max_fps),
         keep_gamepads: std::cell::Cell::new(false),
+        rumbles: Default::default(),
         hot_reload_enabled: config.hot_reload,
         reload_check: ReloadCheck::default(),
         debug_ui: DebugUiState::new(config.show_debug_overlay).with_hotkeys(config.debug_hotkeys),
@@ -3680,6 +3691,9 @@ pub fn run3d<G: Game3D>(config: EngineConfig) -> Result<(), Box<dyn std::error::
                     if let Some(pads) = &mut engine.gamepads {
                         pads.keep_slots = engine.keep_gamepads.get();
                         pads.update();
+                        for (player, rumble) in engine.rumbles.take() {
+                            pads.rumble(player.unwrap_or_else(|| pads.primary_index()), rumble);
+                        }
                     }
                     drain_debug_commands_3d(&mut engine);
 
@@ -3801,6 +3815,7 @@ where
         mouse_captured: false,
         max_fps: std::cell::Cell::new(config.max_fps),
         keep_gamepads: std::cell::Cell::new(false),
+        rumbles: Default::default(),
         hot_reload_enabled: config.hot_reload,
         reload_check: ReloadCheck::default(),
         debug_ui: DebugUiState::new(config.show_debug_overlay).with_hotkeys(config.debug_hotkeys),
@@ -3992,6 +4007,9 @@ where
                     if let Some(pads) = &mut engine.gamepads {
                         pads.keep_slots = engine.keep_gamepads.get();
                         pads.update();
+                        for (player, rumble) in engine.rumbles.take() {
+                            pads.rumble(player.unwrap_or_else(|| pads.primary_index()), rumble);
+                        }
                     }
                     drain_debug_commands_3d(&mut engine);
 
