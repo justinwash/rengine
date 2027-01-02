@@ -606,6 +606,10 @@ pub struct EngineConfig {
     pub headless_capture_path: Option<PathBuf>,
     pub scale_mode: ScaleMode,
     pub gamepad_assign: GamepadAssignMode,
+    /// Turn the first pad's A, B, Start and View into Enter, Escape, Space and
+    /// Escape presses, for a game that only reads the keyboard. Off for one
+    /// that reads the pad itself, or every press reaches it twice.
+    pub gamepad_presses_keys: bool,
     /// In-memory audio clips (path + encoded bytes, WAV/OGG) registered at
     /// boot so a game can synthesize its own sounds without shipping asset
     /// files. The game plays them by path through
@@ -632,6 +636,7 @@ impl Default for EngineConfig {
             headless_capture_path: None,
             scale_mode: ScaleMode::default(),
             gamepad_assign: GamepadAssignMode::default(),
+            gamepad_presses_keys: true,
             audio_bundles: Vec::new(),
         }
     }
@@ -1918,6 +1923,7 @@ pub fn run<G: Game>(config: EngineConfig) -> Result<(), Box<dyn std::error::Erro
     let fixed_dt = config.fixed_dt;
     let headless_capture_path = config.headless_capture_path.clone();
     let gamepad_assign = config.gamepad_assign;
+    let gamepad_presses_keys = config.gamepad_presses_keys;
     assert!(
         config.render_width.is_some() == config.render_height.is_some(),
         "render_width and render_height must both be set or both be None"
@@ -1966,7 +1972,7 @@ pub fn run<G: Game>(config: EngineConfig) -> Result<(), Box<dyn std::error::Erro
         window_width,
         window_height,
         render_resolution: render_res,
-        gamepads: GamepadSystem::new(gamepad_assign),
+        gamepads: GamepadSystem::new(gamepad_assign, gamepad_presses_keys),
         hot_reload_enabled: config.hot_reload,
         reload_check: ReloadCheck::default(),
         debug_ui: DebugUiState::new(config.show_debug_overlay).with_hotkeys(config.debug_hotkeys),
@@ -2214,6 +2220,7 @@ where
     let show_fps = config.show_fps;
     let fixed_dt = config.fixed_dt;
     let gamepad_assign = config.gamepad_assign;
+    let gamepad_presses_keys = config.gamepad_presses_keys;
     let render_res = config
         .render_width
         .and_then(|w| config.render_height.map(|h| (w, h)));
@@ -2251,7 +2258,7 @@ where
         window_width,
         window_height,
         render_resolution: render_res,
-        gamepads: GamepadSystem::new(gamepad_assign),
+        gamepads: GamepadSystem::new(gamepad_assign, gamepad_presses_keys),
         hot_reload_enabled: config.hot_reload,
         reload_check: ReloadCheck::default(),
         debug_ui: DebugUiState::new(config.show_debug_overlay).with_hotkeys(config.debug_hotkeys),

@@ -97,6 +97,8 @@ pub struct GamepadSystem {
     unassigned: Vec<GamepadId>,
 
     assign_mode: GamepadAssignMode,
+    /// [`EngineConfig::gamepad_presses_keys`](crate::EngineConfig).
+    presses_keys: bool,
 
     /// Monotonic update ticks, used to spot pads that stopped producing input.
     epoch: u64,
@@ -112,7 +114,7 @@ pub struct GamepadSystem {
 const STALE_SLOT_EPOCHS: u64 = 600;
 
 impl GamepadSystem {
-    pub fn new(mode: GamepadAssignMode) -> Self {
+    pub fn new(mode: GamepadAssignMode, presses_keys: bool) -> Self {
         let gilrs = Gilrs::new().expect("Failed to initialise gilrs");
         let mut sys = Self {
             gilrs,
@@ -120,6 +122,7 @@ impl GamepadSystem {
             id_to_slot: HashMap::new(),
             unassigned: Vec::new(),
             assign_mode: mode,
+            presses_keys,
             epoch: 0,
         };
 
@@ -247,6 +250,9 @@ impl GamepadSystem {
     /// focus ring" in the race, so the game reads the pad directly where the
     /// two split.
     pub(crate) fn translate_to_keys(&self, input: &mut InputState) {
+        if !self.presses_keys {
+            return;
+        }
         let Some(gp) = self.slots.get(0) else {
             return;
         };
@@ -587,6 +593,7 @@ mod tests {
             id_to_slot: std::collections::HashMap::new(),
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
+            presses_keys: true,
             epoch: 0,
         };
         // Only the first slot matters; avoid poll (it needs real events).
@@ -599,6 +606,12 @@ mod tests {
             "nothing pressed Esc"
         );
 
+        // A game that reads the pad itself gets no keys from it.
+        let system = GamepadSystem { presses_keys: false, ..system };
+        let mut input = InputState::new();
+        system.translate_to_keys(&mut input);
+        assert!(!input.is_key_pressed(KeyCode::Enter) && !input.is_key_pressed(KeyCode::Space));
+
         // An idle connected pad injects nothing.
         let idle = GamepadSystem {
             gilrs: Gilrs::new().expect("gilrs init"),
@@ -606,6 +619,7 @@ mod tests {
             id_to_slot: std::collections::HashMap::new(),
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
+            presses_keys: true,
             epoch: 0,
         };
         let mut input2 = InputState::new();
@@ -634,6 +648,7 @@ mod tests {
             id_to_slot: std::collections::HashMap::new(),
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
+            presses_keys: true,
             epoch: 10,
         };
         sys.renormalize_slots();
@@ -674,6 +689,7 @@ mod tests {
             id_to_slot: std::collections::HashMap::new(),
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
+            presses_keys: true,
             epoch: 60,
         };
         sys.renormalize_slots();
@@ -722,6 +738,7 @@ mod tests {
             id_to_slot: std::collections::HashMap::new(),
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
+            presses_keys: true,
             epoch: 100,
         };
         assert_eq!(
@@ -750,6 +767,7 @@ mod tests {
             id_to_slot: std::collections::HashMap::new(),
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
+            presses_keys: true,
             epoch: 0,
         };
         assert_eq!(
@@ -781,6 +799,7 @@ mod tests {
             id_to_slot: std::collections::HashMap::new(),
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
+            presses_keys: true,
             epoch: 60,
         };
         sys.renormalize_slots();
@@ -814,6 +833,7 @@ mod tests {
             id_to_slot: [(gid, 0)].into_iter().collect(),
             unassigned: Vec::new(),
             assign_mode: GamepadAssignMode::default(),
+            presses_keys: true,
             epoch: STALE_SLOT_EPOCHS + 10,
         };
         sys.reclaim_stale_slots();
