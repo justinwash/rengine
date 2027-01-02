@@ -1439,7 +1439,19 @@ impl Canvas {
     /// a target at the art's own resolution, then drawn back up to the screen
     /// in whole art pixels. Clip rects are not moved; draw unclipped.
     pub fn remap_ndc(&mut self, scale: f32, offset: [f32; 2]) {
-        for v in &mut self.verts {
+        self.remap_ndc_from(0, scale, offset);
+    }
+
+    /// How much has been drawn so far, for [`remap_ndc_from`](Self::remap_ndc_from).
+    pub fn vertex_mark(&self) -> usize {
+        self.verts.len()
+    }
+
+    /// [`remap_ndc`](Self::remap_ndc) for only what was drawn since `mark`, so
+    /// a world drawn in its own fixed units can be moved and scaled into view
+    /// on a canvas that already holds other things.
+    pub fn remap_ndc_from(&mut self, mark: usize, scale: f32, offset: [f32; 2]) {
+        for v in self.verts.iter_mut().skip(mark) {
             v.position = [
                 v.position[0] * scale + offset[0],
                 v.position[1] * scale + offset[1],
