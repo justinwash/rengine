@@ -19,7 +19,7 @@ pub enum TextAlign {
 }
 
 #[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable, PartialEq)]
 pub struct CanvasVertex {
     pub position: [f32; 2],
     pub color: [f32; 4],
@@ -67,6 +67,14 @@ pub(crate) struct DrawSegment {
     pub count: usize,
     pub scissor: Option<[u32; 4]>,
     pub texture: DrawTexture,
+}
+
+/// A stretch of a canvas, kept to be drawn again ([`Canvas::replay`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Recording {
+    verts: Vec<CanvasVertex>,
+    /// Start and count within `verts`, clip, and texture.
+    segments: Vec<(usize, usize, Option<[u32; 4]>, DrawTexture)>,
 }
 
 pub struct Canvas {
@@ -658,7 +666,7 @@ impl Canvas {
     fn close_segment(&mut self) {
         let count = self.verts.len() - self.segment_start;
         if count > 0 {
-            self.segments.push(DrawSegment {
+            self.push_segment(DrawSegment {
                 start: self.segment_start,
                 count,
                 scissor: self.clip_stack.last().copied(),
@@ -666,6 +674,92 @@ impl Canvas {
             });
         }
         self.segment_start = self.verts.len();
+    }
+
+    /// Add a segment, or lengthen the last one if this carries straight on.
+    fn push_segment(&mut self, next: DrawSegment) {
+        match self.segments.last_mut() {
+            Some(last)
+                if last.start + last.count == next.start
+                    && last.scissor == next.scissor
+                    && last.texture == next.texture =>
+            {
+                last.count += next.count;
+            }
+            _ => self.segments.push(next),
+        }
+    }
+
+    /// Where a recording starts: everything drawn from here on is in
+    /// [`recorded_since`](Self::recorded_since).
+    pub(crate) fn start_recording(&mut self) -> usize {
+        self.close_segment();
+        self.verts.len()
+    }
+
+    /// A copy of what was drawn since `mark`.
+    pub(crate) fn recorded_since(&mut self, mark: usize) -> Recording {
+        self.close_segment();
+        let first = self.segments.partition_point(|s| s.start + s.count <= mark);
+        Recording {
+            verts: self.verts[mark..].to_vec(),
+            segments: self.segments[first..]
+                .iter()
+                .map(|s| {
+                    let start = s.start.max(mark);
+                    (start - mark, s.start + s.count - start, s.scissor, s.texture)
+                })
+                .collect(),
+        }
+    }
+
+    /// Draw a recording again, exactly where it was.
+    pub(crate) fn replay(&mut self, recording: &Recording) {
+        self.close_segment();
+        let base = self.verts.len();
+        self.verts.extend_from_slice(&recording.verts);
+        for &(start, count, scissor, texture) in &recording.segments {
+            self.push_segment(DrawSegment {
+                start: base + start,
+                count,
+                scissor,
+                texture,
+            });
+        }
+        self.segment_start = self.verts.len();
+    }
+
+    /// Whether the audit is listening. It has to see every node drawn.
+    pub(crate) fn is_audited(&self) -> bool {
+        self.audit.is_some()
+    }
+
+    /// What this canvas is set to for a whole draw, and what is drawn on it
+    /// depends on.
+    pub(crate) fn add_settings(&self, print: &mut crate::scene::retained::Print) {
+        print.add(u64::from(self.screen_size.0) << 32 | u64::from(self.screen_size.1));
+        print.add(self.atlas as usize as u64);
+        print.add_f32(self.tracking);
+        print.add_f32(self.text_scale);
+        print.add_f32(self.min_text_size);
+    }
+
+    /// The clip, the scale scopes and the pixel grid in force.
+    pub(crate) fn add_scopes(&self, print: &mut crate::scene::retained::Print) {
+        if let Some([x, y, w, h]) = self.clip_stack.last() {
+            print.add(u64::from(*x) << 32 | u64::from(*y));
+            print.add(u64::from(*w) << 32 | u64::from(*h));
+        }
+        print.add(self.scale_stack.len() as u64);
+        for scope in &self.scale_stack {
+            print.add_f32(scope.origin.0);
+            print.add_f32(scope.origin.1);
+            print.add_f32(scope.scale);
+        }
+        let PixelGrid { ratio, origin } = self.pixel_grid;
+        for v in [ratio.0, ratio.1, origin.0, origin.1] {
+            print.add_f32(v);
+        }
     }
 
     fn set_font(&mut self, font_id: usize) {

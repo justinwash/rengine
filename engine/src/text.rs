@@ -227,6 +227,14 @@ pub struct FontAtlas {
     pub(crate) id: FontId,
 }
 
+/// Goes up each time a face's glyphs start over, when quads placed before then
+/// no longer point at their letters.
+static GLYPH_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn glyph_epoch() -> u64 {
+    GLYPH_EPOCH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A smooth face's glyphs, rasterised at the physical pixel size each run is
 /// drawn at, so a glyph lands 1:1 on the screen instead of being resampled.
 ///
@@ -425,6 +433,7 @@ impl FontAtlas {
             glyphs.clear();
             *shelf = Shelf::new();
             *overflowed = false;
+            GLYPH_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 

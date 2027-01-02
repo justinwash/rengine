@@ -5,6 +5,7 @@ mod layer2d;
 mod script2d;
 mod script_manifest;
 mod validation;
+pub(crate) mod retained;
 mod world2d;
 
 pub use anim2d::{

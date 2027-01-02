@@ -3,10 +3,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::SystemTime;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime};
 
-use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink};
+use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 
 use crate::assets::audio_loop::{self, EmbeddedLoop, LoopPlan, LoopSettings, LoopingSource};
 use crate::assets::AssetError;
@@ -37,6 +37,54 @@ struct AudioData {
     /// Read from the bytes the first time the clip plays as music.
     embedded_loop: OnceCell<Option<EmbeddedLoop>>,
     length_frames: OnceCell<Option<u64>>,
+    /// The whole clip decoded, once its first one-shot has asked for it.
+    samples: OnceCell<Arc<OnceLock<Samples>>>,
+}
+
+/// The largest file kept decoded. One-shots are far under it; a long track
+/// played once is decoded as it goes.
+const MOST_KEPT_BYTES: usize = 256 * 1024;
+
+/// A decoded clip, shared by everything playing it.
+#[derive(Clone)]
+struct Samples {
+    data: Arc<[i16]>,
+    channels: u16,
+    rate: u32,
+}
+
+/// [`Samples`] being played.
+struct SamplesSource {
+    samples: Samples,
+    at: usize,
+}
+
+impl Iterator for SamplesSource {
+    type Item = i16;
+
+    fn next(&mut self) -> Option<i16> {
+        let sample = self.samples.data.get(self.at).copied();
+        self.at += 1;
+        sample
+    }
+}
+
+impl Source for SamplesSource {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        self.samples.channels
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.samples.rate
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
 }
 
 impl AudioData {
@@ -47,6 +95,7 @@ impl AudioData {
             settings_modified: file_modified_time(&audio_loop::settings_path(path)).ok(),
             embedded_loop: OnceCell::new(),
             length_frames: OnceCell::new(),
+            samples: OnceCell::new(),
         }
     }
 
@@ -226,6 +275,7 @@ impl AudioSystem {
         if let Some(clip) = clip {
             if let Some(slot) = self.clips.get_mut(clip.id.0) {
                 slot.bytes = Arc::<[u8]>::from(&[][..]);
+                slot.samples = OnceCell::new();
             }
         }
     }
@@ -264,8 +314,10 @@ impl AudioSystem {
         if speed != 1.0 {
             sink.set_speed(speed);
         }
-        let source = self.decode_clip(clip)?;
-        sink.append(source);
+        match self.kept_samples(clip) {
+            Some(samples) => sink.append(SamplesSource { samples, at: 0 }),
+            None => sink.append(self.decode_clip(clip)?),
+        }
         self.active_sinks.borrow_mut().push(ActiveSink {
             bus,
             sink,
@@ -777,6 +829,7 @@ impl AudioSystem {
                         slot.bytes = Arc::from(bytes.into_boxed_slice());
                         slot.embedded_loop = OnceCell::new();
                         slot.length_frames = OnceCell::new();
+                        slot.samples = OnceCell::new();
                         self.timestamps.insert(path.clone(), modified);
                         results.push(Ok(path));
                     } else {
@@ -848,6 +901,29 @@ impl AudioSystem {
             .ok_or_else(|| AssetError::audio_message(&clip.path, "invalid audio clip handle"))?
             .loop_plan();
         Ok(LoopingSource::new(self.decode_clip(clip)?, plan))
+    }
+
+    /// The clip's samples, if they have been decoded. The first ask starts
+    /// that on a thread of its own and gets `None`: setting up a decoder costs
+    /// a millisecond or more, which a game playing the same few sounds all the
+    /// time should pay once.
+    fn kept_samples(&self, clip: &AudioClip) -> Option<Samples> {
+        let data = self.clips.get(clip.id.0)?;
+        if data.bytes.len() > MOST_KEPT_BYTES {
+            return None;
+        }
+        let slot = data.samples.get_or_init(|| {
+            let slot = Arc::new(OnceLock::new());
+            let (bytes, filled) = (data.bytes.clone(), slot.clone());
+            std::thread::spawn(move || {
+                let Ok(decoder) = Decoder::new(Cursor::new(bytes)) else { return };
+                let (channels, rate) = (decoder.channels(), decoder.sample_rate());
+                let data = decoder.collect();
+                let _ = filled.set(Samples { data, channels, rate });
+            });
+            slot
+        });
+        slot.get().cloned()
     }
 
     fn decode_clip(&self, clip: &AudioClip) -> Result<Decoder<Cursor<Vec<u8>>>, AssetError> {

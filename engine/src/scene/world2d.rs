@@ -24,6 +24,7 @@ use crate::renderer::{DrawParams, Frame};
 use crate::{Rect, Vec2};
 
 use super::anim2d::{sample_track, AnimatedProperty, SceneAnimClip};
+use super::retained::{Kept, Mode, Print, Prints, Reads, Retained};
 use super::data2d::{parse_bool_property, Bindings, PrefabSprite2D, RepeaterSources, Scene2D};
 use crate::assets::Color;
 
@@ -174,6 +175,8 @@ pub struct SceneNode2D {
     /// `ui_text: "P{pos}"` resolves against *this* item. `None` for every
     /// ordinary, non-repeated node.
     instance_bindings: Option<Bindings>,
+    /// What this node's subtree drew last time (`retained.rs`).
+    retained: Retained,
 }
 
 impl SceneNode2D {
@@ -196,6 +199,7 @@ impl SceneNode2D {
             content_size: Cell::new(None),
             flow_size: Cell::new((None, None)),
             instance_bindings: None,
+            retained: Retained::default(),
         }
     }
 
@@ -461,6 +465,20 @@ pub struct SceneWorld2D {
     /// alias ([`set_sprite_aliases`](Self::set_sprite_aliases)). Empty by
     /// default, which leaves every node drawing its own compiled sprite.
     sprite_aliases: HashMap<String, crate::TextureId>,
+    /// Goes up with every change, for the nodes' `retained` to compare.
+    rev: u64,
+    /// `rev` when a node was last changed (not just given a new scope).
+    nodes_rev: u64,
+    /// The draw in progress: its number, and a fingerprint of what every node
+    /// in it shares. `None` outside a draw, and when nothing may be kept.
+    drawing: Cell<Option<(u64, u64)>>,
+    /// How many draws there have been.
+    draws: Cell<u64>,
+    /// The hovered (1), pressed (2) and focused (3) nodes, each with
+    /// everything above it.
+    lit: std::cell::RefCell<Vec<(u8, NodeHandle2D)>>,
+    /// The `ui: "repeat"` nodes, and the `nodes_rev` they were listed at.
+    repeat_nodes: Option<(u64, Vec<NodeHandle2D>)>,
 }
 
 /// One playing clip: which clip, when it started on the host clock, and the
@@ -702,6 +720,9 @@ impl SceneWorld2D {
             .into_iter()
             .map(|(alias, id)| (alias.to_string(), id))
             .collect();
+        for &root in &self.roots {
+            self.forget_subtree(root);
+        }
     }
 
     /// The sprite a node draws this frame: the one its `ui_sprite` names, if
@@ -1179,15 +1200,19 @@ impl SceneWorld2D {
     /// name, or none supplied) is left with zero instances — nothing to
     /// repeat, not an error.
     pub fn sync_repeaters(&mut self, repeaters: &RepeaterSources) {
-        let repeat_nodes: Vec<NodeHandle2D> = self
-            .all_handles()
-            .into_iter()
-            .filter(|&handle| self.get(handle).and_then(|n| n.property("ui")) == Some("repeat"))
-            .collect();
-
-        for handle in repeat_nodes {
+        let repeat_nodes = match self.repeat_nodes.take() {
+            Some((rev, nodes)) if rev == self.nodes_rev => nodes,
+            _ => self
+                .all_handles()
+                .into_iter()
+                .filter(|&handle| self.get(handle).and_then(|n| n.property("ui")) == Some("repeat"))
+                .collect(),
+        };
+        let listed_at = self.nodes_rev;
+        for &handle in &repeat_nodes {
             self.sync_one_repeater(handle, repeaters);
         }
+        self.repeat_nodes = Some((listed_at, repeat_nodes));
     }
 
     fn sync_one_repeater(&mut self, handle: NodeHandle2D, repeaters: &RepeaterSources) {
@@ -1250,14 +1275,23 @@ impl SceneWorld2D {
         // list re-ranking lap to lap.
         let instances: Vec<NodeHandle2D> =
             self.get(handle).map_or(Vec::new(), |n| n.children.clone());
-        if let Some(items) = items {
-            // Cloned up front: `items` borrows either `repeaters` or the
-            // node's own authored property, and the loop needs `&mut self`.
-            let scopes: Vec<Bindings> = items.clone();
-            for (instance, scope) in instances.iter().zip(scopes.into_iter()) {
-                if let Some(node) = self.get_mut(*instance) {
-                    node.instance_bindings = Some(scope);
-                }
+        for (&instance, scope) in instances.iter().zip(items.into_iter().flatten()) {
+            // Only a scope that changed is copied, and only it is a change.
+            let same = |n: &SceneNode2D| n.instance_bindings.as_ref() == Some(scope);
+            if self.get(instance).is_none_or(same) {
+                continue;
+            }
+            let resized = self.get(instance).is_some_and(|n| {
+                let was = n.instance_bindings.as_ref();
+                let differs = |name: &String| was.and_then(|w| w.get(name)) != scope.get(name);
+                was.is_none() || self.reads(n).sizes.iter().any(differs)
+            });
+            self.touch(instance, true);
+            if resized {
+                self.mark_up(instance, |r| &r.sizes_rev);
+            }
+            if let Some(node) = self.slots[instance.index as usize].node.as_mut() {
+                node.instance_bindings = Some(scope.clone());
             }
         }
     }
@@ -1391,6 +1425,7 @@ impl SceneWorld2D {
     }
 
     pub fn get_mut(&mut self, handle: NodeHandle2D) -> Option<&mut SceneNode2D> {
+        self.touch(handle, false);
         let slot = self.slots.get_mut(handle.index as usize)?;
         if slot.generation != handle.generation {
             return None;
@@ -2411,6 +2446,8 @@ impl SceneWorld2D {
         let Some(node) = self.get(handle) else {
             return;
         };
+        // This way sets the rects the canvas one relies on.
+        node.retained.forget();
         if !node.visible {
             return;
         }
@@ -2571,6 +2608,7 @@ impl SceneWorld2D {
         let _scopes = ScopeCacheOpen::new(&self.scope_cache);
         self.text_scale.set(Some(canvas.text_scale()));
         self.drawn_clicks.borrow_mut().clear();
+        self.open_draw(canvas);
         let roots = self.roots.clone();
         for &r in &roots {
             if self.subtree_wants_content_size(r) {
@@ -2580,6 +2618,7 @@ impl SceneWorld2D {
         for r in roots {
             self.draw_node_on_canvas(r, root, time, canvas, bindings, Default::default());
         }
+        self.drawing.set(None);
     }
 
     /// Post-order pass computing `ui_size: "content"` nodes' `(w, h)` from
@@ -2596,6 +2635,15 @@ impl SceneWorld2D {
         let Some(node) = self.get(handle) else {
             return;
         };
+
+        // The sizes under it were measured for exactly this, and still stand.
+        let print = self.bindings_print(node, bindings).map(|p| p.sizes);
+        let stands = print.is_some() && node.retained.measured.get() == print;
+        if stands && super::retained::mode() == Mode::On {
+            return;
+        }
+        let before = node.content_size.get();
+        node.retained.measured.set(print);
 
         // Borrowed, not cloned. `Bindings` is a `HashMap<String, String>` and a
         // real screen carries a hundred or so entries; cloning it once per node
@@ -2825,6 +2873,11 @@ impl SceneWorld2D {
             ),
             &prop_f32,
         )));
+        assert!(
+            !stands || node.content_size.get() == before,
+            "RENGINE_RETAINED=check: `{}` measures differently and its fingerprint is the same",
+            node.name.as_deref().unwrap_or("?"),
+        );
     }
 
     /// Whether `handle` or anything under it authors `ui_size: "content"`.
@@ -2847,7 +2900,53 @@ impl SceneWorld2D {
             .any(|&c| self.subtree_wants_content_size(c))
     }
 
+    /// Draw a node and everything under it, or put down again what it drew
+    /// last time when nothing it depends on has changed (`retained.rs`).
     fn draw_node_on_canvas(
+        &self,
+        handle: NodeHandle2D,
+        parent_ui_rect: (f32, f32, f32, f32),
+        time: f32,
+        canvas: &mut Canvas,
+        bindings: &Bindings,
+        inherited: crate::scene::data2d::UiInteractionState,
+    ) {
+        let Some(node) = self.get(handle) else {
+            return;
+        };
+        let print = self.draw_print(handle, node, parent_ui_rect, time, canvas, bindings, inherited);
+        if print.is_none() || node.retained.drawn.get() != print {
+            node.retained.forget();
+            self.draw_node_afresh(handle, parent_ui_rect, time, canvas, bindings, inherited);
+            node.retained.drawn.set(print);
+            return;
+        }
+        if super::retained::mode() == Mode::On {
+            if let Some(kept) = node.retained.kept.borrow().as_ref() {
+                canvas.replay(&kept.picture);
+                self.drawn_clicks.borrow_mut().extend_from_slice(&kept.clicks);
+                return;
+            }
+        }
+        // The same twice running: worth keeping.
+        let mark = canvas.start_recording();
+        let clicks = self.drawn_clicks.borrow().len();
+        self.draw_node_afresh(handle, parent_ui_rect, time, canvas, bindings, inherited);
+        let fresh = Kept {
+            picture: canvas.recorded_since(mark),
+            clicks: self.drawn_clicks.borrow()[clicks..].to_vec(),
+        };
+        if let Some(kept) = node.retained.kept.borrow().as_ref() {
+            assert!(
+                kept.picture == fresh.picture && kept.clicks == fresh.clicks,
+                "RENGINE_RETAINED=check: `{}` drew something else and its fingerprint is the same",
+                node.name.as_deref().unwrap_or("?"),
+            );
+        }
+        node.retained.kept.replace(Some(fresh));
+    }
+
+    fn draw_node_afresh(
         &self,
         handle: NodeHandle2D,
         parent_ui_rect: (f32, f32, f32, f32),
@@ -3033,6 +3132,175 @@ impl SceneWorld2D {
         canvas.audit_close_node(audit_id);
     }
 
+    // --- what was drawn last time (`retained.rs`) -------------------------
+
+    /// Mark a node, and everything it is in, changed: the node itself, or only
+    /// the `scope` its repeater gives it.
+    fn touch(&mut self, handle: NodeHandle2D, scope: bool) {
+        self.rev += 1;
+        if scope {
+            self.mark_up(handle, |r| &r.scopes_rev);
+        } else {
+            self.mark_up(handle, |r| &r.nodes_rev);
+            self.nodes_rev = self.rev;
+        }
+    }
+
+    /// Set one of a node's counters, and everything it is in's, to `rev`.
+    fn mark_up(&self, handle: NodeHandle2D, counter: impl Fn(&Retained) -> &Cell<u64>) {
+        let mut at = Some(handle);
+        while let Some(node) = at.and_then(|h| self.get(h)) {
+            counter(&node.retained).set(self.rev);
+            at = node.parent;
+        }
+    }
+
+    fn forget_subtree(&self, handle: NodeHandle2D) {
+        if let Some(node) = self.get(handle) {
+            node.retained.forget();
+            for &child in &node.children {
+                self.forget_subtree(child);
+            }
+        }
+    }
+
+    /// Start a draw: number it, and fingerprint what every node in it shares.
+    fn open_draw(&self, canvas: &Canvas) {
+        self.draws.set(self.draws.get() + 1);
+        if canvas.is_audited() || super::retained::mode() == Mode::Off {
+            self.drawing.set(None);
+            return;
+        }
+        let mut print = Print::new();
+        canvas.add_settings(&mut print);
+        print.add_f32(self.pixel_grid.get());
+        print.add(crate::text::glyph_epoch());
+        self.drawing.set(Some((self.draws.get(), print.get())));
+        let mut lit = self.lit.borrow_mut();
+        lit.clear();
+        for (kind, node) in [(1, &self.hovered), (2, &self.pressed), (3, &self.focused)] {
+            let mut at = node.get();
+            while let Some(handle) = at {
+                lit.push((kind, handle));
+                at = self.parent(handle);
+            }
+        }
+    }
+
+    /// Every `{name}` the subtree's properties mention, and whether any of it
+    /// moves with the clock.
+    fn reads(&self, node: &SceneNode2D) -> std::rc::Rc<Reads> {
+        let rev = node.retained.nodes_rev.get();
+        if let Some((at, reads)) = node.retained.reads.borrow().as_ref() {
+            if *at == rev {
+                return reads.clone();
+            }
+        }
+        let mut names: Vec<String> = Vec::new();
+        let mut sizes: Vec<String> = Vec::new();
+        let mut timed = false;
+        for (key, value) in &node.properties {
+            timed |= key.starts_with("ui_bob") || key.starts_with("ui_sway");
+            let mut rest = value.as_str();
+            while let Some(open) = rest.find('{') {
+                let after = &rest[open + 1..];
+                let Some(close) = after.find('}') else { break };
+                names.push(after[..close].to_string());
+                if !super::retained::never_sizes(key) {
+                    sizes.push(after[..close].to_string());
+                }
+                rest = &after[close + 1..];
+            }
+        }
+        for child in node.children.iter().filter_map(|&c| self.get(c)) {
+            let under = self.reads(child);
+            names.extend(under.names.iter().cloned());
+            sizes.extend(under.sizes.iter().cloned());
+            timed |= under.timed;
+        }
+        for list in [&mut names, &mut sizes] {
+            list.sort_unstable();
+            list.dedup();
+        }
+        let reads = std::rc::Rc::new(Reads { names, sizes, timed });
+        node.retained.reads.replace(Some((rev, reads.clone())));
+        reads
+    }
+
+    /// Fingerprints of the subtree itself and the bindings it reads: of those
+    /// the measure pass depends on, and of all. `None` when nothing may be kept.
+    fn bindings_print(&self, node: &SceneNode2D, ambient: &Bindings) -> Option<Prints> {
+        let (draw, shared) = self.drawing.get()?;
+        let (taken_in, prints) = node.retained.bound.get();
+        if taken_in == draw {
+            return Some(prints);
+        }
+        let reads = self.reads(node);
+        let of = |names: &[String], scopes_rev: u64| {
+            let mut print = Print::new();
+            print.add(shared);
+            print.add(node.retained.nodes_rev.get());
+            print.add(scopes_rev);
+            for name in names {
+                let own = node.instance_bindings.as_ref().and_then(|scope| scope.get(name));
+                match own.or_else(|| ambient.get(name)) {
+                    Some(value) => print.add_str(value),
+                    None => print.add(u64::MAX),
+                }
+            }
+            print.get()
+        };
+        let prints = Prints {
+            sizes: of(&reads.sizes, node.retained.sizes_rev.get()),
+            all: of(&reads.names, node.retained.scopes_rev.get()),
+        };
+        node.retained.bound.set((draw, prints));
+        Some(prints)
+    }
+
+    /// A fingerprint of everything the node's picture depends on.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_print(
+        &self,
+        handle: NodeHandle2D,
+        node: &SceneNode2D,
+        slot: (f32, f32, f32, f32),
+        time: f32,
+        canvas: &Canvas,
+        ambient: &Bindings,
+        inherited: crate::scene::data2d::UiInteractionState,
+    ) -> Option<u64> {
+        let mut print = Print::new();
+        print.add(self.bindings_print(node, ambient)?.all);
+        for v in [slot.0, slot.1, slot.2, slot.3] {
+            print.add_f32(v);
+        }
+        let (w, h) = node.flow_size.get();
+        for v in [w, h] {
+            print.add(v.map_or(u64::MAX, |v| u64::from(v.to_bits())));
+        }
+        canvas.add_scopes(&mut print);
+        print.add(
+            u64::from(inherited.hovered)
+                | u64::from(inherited.pressed) << 1
+                | u64::from(inherited.focused) << 2,
+        );
+        // Which node at or under this one is lit, if any is.
+        for &(kind, _) in self.lit.borrow().iter().filter(|(_, above)| *above == handle) {
+            let lit = match kind {
+                1 => self.hovered.get(),
+                2 => self.pressed.get(),
+                _ => self.focused.get(),
+            };
+            print.add(u64::from(kind));
+            print.add(lit.map_or(0, |n| u64::from(n.index) << 32 | u64::from(n.generation)));
+        }
+        if self.reads(node).timed {
+            print.add_f32(time);
+        }
+        Some(print.get())
+    }
+
     // --- internal helpers -------------------------------------------------
 
     /// Whether a child's slot reaches past its clipping parent's rect, by
@@ -3058,6 +3326,7 @@ impl SceneWorld2D {
             return;
         };
         node.ui_rect.set(None);
+        node.retained.forget();
         for child in node.children.clone() {
             self.clear_subtree_hit_rects(child);
         }
@@ -3403,7 +3672,17 @@ impl SceneWorld2D {
         if let Some(hit) = self.scope_cache.borrow().as_ref().and_then(|c| c.get(&key)) {
             return hit.clone();
         }
-        let merged = std::rc::Rc::new(merge_bindings(ambient, scope));
+        // Only what the subtree reads: a screen's ambient map is hundreds of
+        // entries, and a car or a row in the tower reads a couple of dozen.
+        let merged: Bindings = match self.get(handle) {
+            Some(node) => {
+                let value = |name: &String| scope.get(name).or_else(|| ambient.get(name));
+                let names = &self.reads(node).names;
+                names.iter().filter_map(|n| Some((n.clone(), value(n)?.clone()))).collect()
+            }
+            None => merge_bindings(ambient, scope),
+        };
+        let merged = std::rc::Rc::new(merged);
         if let Some(cache) = self.scope_cache.borrow_mut().as_mut() {
             cache.insert(key, merged.clone());
         }
@@ -4175,6 +4454,64 @@ mod tests {
         // Viewport width 200 -> 0.25 => 50, 0.75 => 150.
         assert!(widths.contains(&50.0), "widths: {:?}", widths);
         assert!(widths.contains(&150.0), "widths: {:?}", widths);
+    }
+
+    /// What is kept from the last draw (`retained.rs`) is never what should
+    /// have changed: each step here draws the same as a world that has only
+    /// just been built that way.
+    #[test]
+    fn a_kept_picture_is_dropped_when_anything_it_shows_changes() {
+        let build = |fill: &str| {
+            let mut world = SceneWorld2D::new();
+            let list = world.spawn(SceneNode2D::new("list"));
+            let row = world.spawn_child(list, SceneNode2D::new("row"));
+            let bar = world.spawn_child(row, SceneNode2D::new("bar"));
+            let mut set = |h, props: &[(&str, &str)]| {
+                let node = world.get_mut(h).unwrap();
+                props.iter().for_each(|(k, v)| node.set_property(*k, *v));
+            };
+            set(list, &[("ui", "repeat"), ("ui_repeat_source", "rows"), ("ui_layout", "column")]);
+            set(list, &[("ui_stretch_x", "true"), ("ui_stretch_y", "true")]);
+            set(row, &[("ui", "panel"), ("ui_size", "content"), ("ui_layout", "row"), ("ui_color", fill)]);
+            set(bar, &[("ui", "rect"), ("ui_w", "{w}"), ("ui_h", "{h}"), ("ui_color", "{color}")]);
+            world
+        };
+        let rows = |w: &str, color: &str| {
+            let row = |w: &str| {
+                let pair = |(k, v): (&str, &str)| (k.to_string(), v.to_string());
+                [("w", w), ("color", color)].map(pair).into_iter().collect::<Bindings>()
+            };
+            RepeaterSources::from([("rows".to_string(), vec![row("20"), row(w)])])
+        };
+        let ambient = |h: &str| Bindings::from([("h".to_string(), h.to_string())]);
+        let drawn = |world: &mut SceneWorld2D, w: &str, color: &str, h: &str| {
+            world.sync_repeaters(&rows(w, color));
+            let mut canvas = Canvas::new((200, 100), std::ptr::null());
+            world.draw_to_canvas_with_bindings(&mut canvas, 0.0, &ambient(h));
+            canvas.recorded_since(0)
+        };
+        let mut world = build("10,20,30");
+        // Three times each: drawn, recorded, put down again. Then back to the
+        // first, which was kept once and must not come back stale.
+        let steps = [
+            ("30", "255,0,0", "10"),
+            ("30", "0,255,0", "10"),
+            ("50", "0,255,0", "10"),
+            ("50", "0,255,0", "16"),
+            ("30", "255,0,0", "10"),
+        ];
+        for (w, color, h) in steps {
+            let fresh = drawn(&mut build("10,20,30"), w, color, h);
+            for _ in 0..3 {
+                assert!(drawn(&mut world, w, color, h) == fresh, "{w} {color} {h}");
+            }
+        }
+        let list = world.roots()[0];
+        for row in world.get(list).unwrap().children().to_vec() {
+            world.get_mut(row).unwrap().set_property("ui_color", "90,20,30");
+        }
+        let fresh = drawn(&mut build("90,20,30"), "30", "255,0,0", "10");
+        assert!(drawn(&mut world, "30", "255,0,0", "10") == fresh, "a changed property");
     }
 
     #[test]

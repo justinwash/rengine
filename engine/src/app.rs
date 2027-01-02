@@ -153,6 +153,22 @@ fn route_debug_mouse_button_event(
 /// while `with_inner_size(LogicalSize)` and authored UI coordinates are logical
 /// pixels. Keeping this boundary explicit prevents a HiDPI display from making a
 /// 1280x800 layout behave like a 2560x1600 layout.
+/// Draw one to one under gamescope, the Steam Deck's Game Mode.
+///
+/// It tells X11 its screen is 100 by 150 mm whatever the real one is, which
+/// winit turns into a scale of 2.17: a 1280x800 game was laid out on 591x369
+/// and drawn more than twice too big. A scale set by hand still counts.
+fn ignore_gamescope_dpi() {
+    const SCALE: &str = "WINIT_X11_SCALE_FACTOR";
+    let set = |name: &str| std::env::var_os(name).is_some();
+    let gamescope = set("GAMESCOPE_WAYLAND_DISPLAY")
+        || set("SteamDeck")
+        || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.eq_ignore_ascii_case("gamescope"));
+    if gamescope && !set(SCALE) {
+        std::env::set_var(SCALE, "1");
+    }
+}
+
 fn logical_size_from_physical(width: u32, height: u32, scale_factor: f64) -> (u32, u32) {
     let scale_factor = scale_factor.max(f64::EPSILON);
     (
@@ -1917,6 +1933,7 @@ pub fn run<G: Game>(config: EngineConfig) -> Result<(), Box<dyn std::error::Erro
     }
     let scale_mode = config.scale_mode;
 
+    ignore_gamescope_dpi();
     let event_loop = EventLoop::new()?;
     let window = Arc::new(
         WindowBuilder::new()
